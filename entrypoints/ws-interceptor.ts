@@ -11,6 +11,7 @@
  */
 
 import { installWebSocketProxy, installXHRProxy, setMessageCallback } from '@prun/link/socket-io';
+import { installMainWorldRestorer } from '@prun/link/script-control';
 import { emitMessage } from '@prun/link/message-bus/main-world';
 import type { ProcessedMessage } from '@prun/link';
 import { log, logMessage } from '../lib/debug/logger';
@@ -37,6 +38,9 @@ export default defineUnlistedScript(() => {
   // 3. Install XHR proxy (for polling fallback)
   installXHRProxy();
   console.log('[APXM:interceptor] XHR proxy installed');
+
+  // 4. Re-insert APEX's scripts on request (Chrome MV3, see restoreBlockedScripts)
+  installMainWorldRestorer();
 
   // Signal readiness to content script via shared DOM attribute
   document.documentElement.dataset.prunLinkInterceptor = 'ready';

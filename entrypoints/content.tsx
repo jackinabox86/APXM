@@ -187,7 +187,9 @@ export default defineContentScript({
     // Always restore blocked scripts — even on failure, APEX must be able to
     // load. On success the proxies are installed; on failure we at least let
     // the game run without interception rather than leaving it broken.
-    restoreBlockedScripts();
+    // If the inline proxy was refused by CSP (Chrome MV3), a script inserted from
+    // this world would be refused too, so the main world inserts them instead.
+    restoreBlockedScripts({ viaMainWorld: interceptorReady && !inlineProxyInstalled });
 
     if (debug) markStep(4, interceptorReady ? 'ok' : 'fail');
     if (!interceptorReady && !inlineProxyInstalled) {
