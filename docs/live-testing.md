@@ -12,8 +12,9 @@ pnpm install && pnpm run build            # → .output/chrome-mv3/
 
 # In ~/.agents/skills/run-linux. Name the session after the checkout directory.
 node scripts/start.mjs /absolute/path/to/checkout --session <name> --mobile
-node scripts/act.mjs wait-text apxm-overlay Live --session <name>     # game data is flowing
+node scripts/act.mjs wait-text apxm-overlay Live --session <name>     # socket is up
 node scripts/act.mjs tap 'apxm-overlay nav button:has-text("BURN")' --session <name>
+node scripts/act.mjs wait-text 'apxm-overlay main' RES --session <name>   # bases have loaded
 node scripts/act.mjs text 'apxm-overlay main' --session <name>
 node scripts/act.mjs screenshot /absolute/path.png --session <name>
 node scripts/act.mjs console 50 APXM --session <name>
