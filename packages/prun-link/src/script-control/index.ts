@@ -38,6 +38,10 @@ let beforeScriptHandler: ((e: Event) => void) | null = null;
 let active = false;
 const blocked: BlockedScript[] = [];
 
+/** Placeholder attribute + event used to hand restoration to the main world. */
+const RESTORE_ATTRIBUTE = 'data-prun-link-restore';
+const RESTORE_EVENT = 'prun-link-restore-scripts';
+
 function isDebug(): boolean {
   return __DEV__ || location.search.includes('apxm_debug');
 }
@@ -111,7 +115,16 @@ export function installScriptBlocker(): void {
   observer.observe(document.documentElement, { childList: true, subtree: true });
 }
 
-export function restoreBlockedScripts(): void {
+/**
+ * Re-insert the blocked scripts.
+ *
+ * `viaMainWorld` hands the insertion to `installMainWorldRestorer()`. Chrome
+ * checks a script against the CSP of the world that inserts it, and an MV3
+ * content script's CSP allows no remote scripts, so inserting APEX's bundle
+ * from the content script is refused and the game never starts. Pass it only
+ * once the main-world interceptor has signalled ready.
+ */
+export function restoreBlockedScripts({ viaMainWorld = false } = {}): void {
   active = false;
   observer?.disconnect();
   observer = null;
@@ -130,14 +143,39 @@ export function restoreBlockedScripts(): void {
   }
 
   for (const entry of blocked) {
-    const script = document.createElement('script');
-    for (const attr of entry.attributes) {
-      if (attr.name === BLOCKED_ATTRIBUTE) continue;
-      script.setAttribute(attr.name, attr.value);
+    const attributes = entry.attributes.filter((a) => a.name !== BLOCKED_ATTRIBUTE);
+    if (viaMainWorld) {
+      const placeholder = document.createElement('script');
+      placeholder.type = 'text/plain';
+      placeholder.setAttribute(RESTORE_ATTRIBUTE, JSON.stringify(attributes));
+      entry.marker.replaceWith(placeholder);
+    } else {
+      entry.marker.replaceWith(createScript(attributes));
     }
-    // Dynamically inserted scripts default to async; force ordered execution.
-    script.async = false;
-    entry.marker.replaceWith(script);
   }
   blocked.length = 0;
+  if (viaMainWorld) document.dispatchEvent(new Event(RESTORE_EVENT));
+}
+
+/** Main-world half of `restoreBlockedScripts({ viaMainWorld: true })`. */
+export function installMainWorldRestorer(): void {
+  document.addEventListener(
+    RESTORE_EVENT,
+    () => {
+      for (const el of document.querySelectorAll(`script[${RESTORE_ATTRIBUTE}]`)) {
+        el.replaceWith(createScript(JSON.parse(el.getAttribute(RESTORE_ATTRIBUTE) ?? '[]')));
+      }
+    },
+    { once: true }
+  );
+}
+
+function createScript(attributes: BlockedScript['attributes']): HTMLScriptElement {
+  const script = document.createElement('script');
+  for (const attr of attributes) {
+    script.setAttribute(attr.name, attr.value);
+  }
+  // Dynamically inserted scripts default to async; force ordered execution.
+  script.async = false;
+  return script;
 }
