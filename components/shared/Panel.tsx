@@ -1,11 +1,9 @@
 import type { ReactNode } from 'react';
 
 interface PanelProps {
-  /** Titlebar label, e.g. "BASES". Rendered uppercase mono in the highlight colour. */
+  /** Title, e.g. "BASES". Rendered uppercase in the highlight colour. */
   title: string;
-  /** Optional dim buffer-code suffix, e.g. "BS". */
-  code?: string;
-  /** Optional "view all" drill action, rendered as a mono link at the titlebar's right. */
+  /** Optional "view all" drill action, shown at the titlebar's right. */
   onViewAll?: () => void;
   /** Optional drag handle, rendered at the titlebar's right edge (Status tab only). */
   handle?: ReactNode;
@@ -17,20 +15,40 @@ interface PanelProps {
   summary?: ReactNode;
   children: ReactNode;
   className?: string;
-  /** Body padding override; defaults to the standard panel inset. */
+  /** Body padding override; defaults to the inset under the title. */
   bodyClassName?: string;
 }
 
+const corners = [
+  'top-0 left-0 border-t-2 border-l-2',
+  'top-0 right-0 border-t-2 border-r-2',
+  'bottom-0 left-0 border-b-2 border-l-2',
+  'bottom-0 right-0 border-b-2 border-r-2',
+];
+
+/** Plain surface with blueprint corner brackets, for content that needs no title. */
+export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={`relative bg-apxm-surface ${className}`}>
+      {corners.map((corner) => (
+        <span
+          key={corner}
+          aria-hidden
+          className={`pointer-events-none absolute h-2 w-2 border-prun-yellow/40 ${corner}`}
+        />
+      ))}
+      {children}
+    </div>
+  );
+}
+
 /**
- * Window panel — the Retro Terminal screen-style container: square corners, a
- * 1px border, and a titlebar bar carrying a mono highlight label plus an
- * optional dim buffer-code suffix. The single container used across every
- * screen; on the Status tab the titlebar also hosts the drag handle for panel
- * reordering. (Superseded the blueprint-bracket Card, now retired.)
+ * The titled container used across every screen: a bracketed Card with a title
+ * row. On the Status tab the title row also hosts the drag handle for panel
+ * reordering.
  */
 export function Panel({
   title,
-  code,
   onViewAll,
   handle,
   collapsible = false,
@@ -39,15 +57,11 @@ export function Panel({
   summary,
   children,
   className = '',
-  bodyClassName = 'p-3',
+  bodyClassName = 'px-3 pb-3',
 }: PanelProps) {
   return (
-    <div className={`border border-apxm-accent bg-apxm-surface ${className}`}>
-      <div
-        className={`flex items-center gap-2 h-9 px-3 bg-apxm-accent/40 border-b ${
-          collapsible && collapsed ? 'border-transparent' : 'border-apxm-accent'
-        }`}
-      >
+    <Card className={className}>
+      <div className="flex h-9 items-center gap-2 px-3 pt-1">
         {collapsible && (
           <button
             onClick={onToggleCollapse}
@@ -58,33 +72,22 @@ export function Panel({
             <span aria-hidden className="text-xs">{collapsed ? '▶' : '▼'}</span>
           </button>
         )}
-        <span className="font-mono text-[13px] font-bold tracking-wider uppercase text-prun-yellow leading-none">
-          {title}
-        </span>
-        {code && (
-          <span className="font-mono text-[10px] tracking-wider uppercase text-apxm-muted leading-none">
-            {code}
-          </span>
-        )}
+        <span className="text-sm font-semibold uppercase text-prun-yellow">{title}</span>
         <div className="flex-1" />
-        {summary && (
-          <span className="font-mono text-[10px] tracking-wide uppercase text-apxm-muted leading-none">
-            {summary}
-          </span>
-        )}
+        {summary && <span className="text-xs text-apxm-muted">{summary}</span>}
         {onViewAll && (
           <button
             onClick={onViewAll}
-            className="font-mono text-[10px] tracking-wider uppercase text-apxm-muted hover:text-apxm-text px-1"
+            className="h-full px-1 text-sm text-apxm-muted hover:text-apxm-text"
           >
-            View&nbsp;all
+            View all
           </button>
         )}
         {handle}
       </div>
       {collapsible ? (
         // grid-rows 0fr→1fr animates to natural height (height:auto isn't
-        // transitionable); the visible titlebar anchors, body grows downward.
+        // transitionable); the visible title row anchors, body grows downward.
         <div
           className={`grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none ${
             collapsed ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]'
@@ -97,6 +100,6 @@ export function Panel({
       ) : (
         <div className={bodyClassName}>{children}</div>
       )}
-    </div>
+    </Card>
   );
 }

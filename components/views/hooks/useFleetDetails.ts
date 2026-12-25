@@ -2,7 +2,13 @@ import { useMemo } from 'react';
 import { useShipsStore } from '../../../stores/entities/ships';
 import { useFlightsStore, getFlightByShipId } from '../../../stores/entities/flights';
 import { useStorageStore } from '../../../stores/entities/storage';
-import { getDestinationName, getCurrentLocation, shipPhase } from '../../../lib/fleet-utils';
+import {
+  getDestinationName,
+  getCurrentLocation,
+  shipLocation,
+  shipPhase,
+  type ShipLocation,
+} from '../../../lib/fleet-utils';
 import type { ShipDisplayStatus } from '../../../lib/ship-status';
 import { useTick } from '../../../hooks/useTick';
 import type { PrunApi } from '../../../types/prun-api';
@@ -22,6 +28,8 @@ export interface ShipDetail {
   phase: ShipDisplayStatus;
   /** True when the ship is parked (no active flight) — drives idle filter/sort. */
   stationary: boolean;
+  /** Parked away from an exchange, parked at one, or flying — drives the sort. */
+  whereabouts: ShipLocation;
   etaMs: number | null;
   condition: number;
   cargo: {
@@ -65,6 +73,8 @@ function getStoreLoad(storeId: string, stores: PrunApi.Store[]): StoreLoad {
   };
 }
 
+const SORT_ORDER: ShipLocation[] = ['away', 'at-cx', 'transit'];
+
 export interface FleetDetailsResult {
   ships: ShipDetail[];
   counts: Record<FleetFilter, number>;
@@ -90,10 +100,13 @@ function buildShipDetail(ship: PrunApi.Ship, stores: PrunApi.Store[], now: numbe
     id: ship.id,
     name: ship.name || ship.registration,
     registration: ship.registration,
-    location: flight ? getDestinationName(flight.origin) : getCurrentLocation(ship),
+    location: flight
+      ? getDestinationName(stationary ? flight.destination : flight.origin)
+      : getCurrentLocation(ship),
     destination,
     phase,
     stationary,
+    whereabouts: shipLocation(ship, flight),
     etaMs: etaMs && etaMs > 0 ? etaMs : null,
     condition: ship.condition,
     cargo: cargoStore.weight,
@@ -120,15 +133,13 @@ export function useFleetDetails(activeFilters: ReadonlySet<FleetFilter>): FleetD
 
     const details: ShipDetail[] = ships.map((ship) => buildShipDetail(ship, stores, now));
 
-    // Sort: stationary (idle) first, then by ETA (soonest first)
-    details.sort((a, b) => {
-      if (a.stationary && !b.stationary) return -1;
-      if (!a.stationary && b.stationary) return 1;
-
-      const etaA = a.etaMs ?? Infinity;
-      const etaB = b.etaMs ?? Infinity;
-      return etaA - etaB;
-    });
+    // Sort: parked away from a CX, parked at a CX, then flying by soonest to land
+    details.sort(
+      (a, b) =>
+        SORT_ORDER.indexOf(a.whereabouts) - SORT_ORDER.indexOf(b.whereabouts) ||
+        (a.etaMs ?? 0) - (b.etaMs ?? 0) ||
+        a.name.localeCompare(b.name)
+    );
 
     // Count by filter category
     const counts: Record<FleetFilter, number> = {

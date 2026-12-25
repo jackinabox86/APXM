@@ -10,31 +10,26 @@ const toneClasses: Record<TileTone, string> = {
   muted: 'bg-apxm-bg text-apxm-muted',
 };
 
-/**
- * Compact labelled status tile for base card headers (BURN / REPAIR / PROD).
- * Layout inspired by jackinabox86's APXM fork (https://github.com/jackinabox86/APXM).
- * Pass `interactive` when the tile drills into a detail — it gains the keycap
- * affordance. The tap handler itself lives on the wrapping element.
- */
+/** One BURN / REPAIR / PROD number in a base row; tapping it opens that detail. */
 export function BaseStatusTile({
-  label,
   value,
   tone,
-  interactive = false,
+  ariaLabel,
+  onActivate,
 }: {
-  label: string;
   value: ReactNode;
   tone: TileTone;
-  interactive?: boolean;
+  ariaLabel: string;
+  onActivate: () => void;
 }) {
   return (
-    <div
-      className={`flex flex-col items-center justify-center px-1.5 py-1 min-w-[3.25rem] ${toneClasses[tone]} ${
-        interactive ? keycapClasses : ''
-      }`}
+    <button
+      type="button"
+      onClick={onActivate}
+      aria-label={ariaLabel}
+      className={`flex h-7 items-center justify-center text-sm font-medium ${toneClasses[tone]} ${keycapClasses}`}
     >
-      <span className="font-mono text-[9px] uppercase tracking-wide opacity-80">{label}</span>
-      <span className="font-mono text-xs font-semibold">{value}</span>
-    </div>
+      {value}
+    </button>
   );
 }

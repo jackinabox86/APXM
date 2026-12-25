@@ -1,6 +1,6 @@
 export { BurnBadge } from './BurnBadge';
 export { BurnRow } from './BurnRow';
-export { SiteBurnCard } from './SiteBurnCard';
+export { SiteBurnCard, SiteBurnHeader } from './SiteBurnCard';
 export { BurnDetailView } from './BurnDetailView';
 export { RepairDetailView } from './RepairDetailView';
 export { EmpireBurnList } from './EmpireBurnList';

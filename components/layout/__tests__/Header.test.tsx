@@ -1,11 +1,19 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Header, formatUnreadBadge } from '../Header';
-import { useAlertsStore } from '../../../stores/entities';
+import { useAlertsStore, useSitesStore } from '../../../stores/entities';
+import { useRefreshState } from '../../../stores/refreshState';
+import { executeBufferRefresh } from '../../../lib/buffer-refresh';
 import { useUserStore } from '../../../stores/user';
 import { useGameState } from '../../../stores/gameState';
-import { createTestAlert } from '../../../__tests__/fixtures/factories';
+import { createTestAlert, createTestSite } from '../../../__tests__/fixtures/factories';
+
+// Refreshing drives the game's own DOM; only which base gets picked matters here.
+vi.mock('../../../lib/buffer-refresh', async (original) => ({
+  ...(await original<typeof import('../../../lib/buffer-refresh')>()),
+  executeBufferRefresh: vi.fn(async () => undefined),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -94,5 +102,44 @@ describe('Header settings cog', () => {
     act(() => cog().click());
     act(() => useGameState.getState().setActiveTab('bases'));
     expect(open()).toEqual({ settingsViewOpen: false, alertsViewOpen: false });
+  });
+});
+
+describe('Header refresh-next-base button', () => {
+  const button = () =>
+    container.querySelector<HTMLButtonElement>('button[aria-label="Refresh next base"]')!;
+  const setStatus = (entries: [string, 'success' | 'error' | 'loading'][]) =>
+    act(() => useRefreshState.setState({ siteStatus: new Map(entries) }));
+
+  beforeEach(() => {
+    vi.mocked(executeBufferRefresh).mockClear();
+    act(() => {
+      useSitesStore.getState().setAll(['a', 'b', 'c'].map((siteId) => createTestSite({ siteId })));
+      useRefreshState.setState({ siteStatus: new Map() });
+    });
+  });
+  afterEach(() => act(() => useSitesStore.getState().clear()));
+
+  it('counts refreshed bases and refreshes the next one', () => {
+    expect(button().textContent).toContain('0/3');
+    setStatus([['a', 'success']]);
+    expect(button().textContent).toContain('1/3');
+    act(() => button().click());
+    expect(executeBufferRefresh).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'b' }));
+  });
+
+  it('leaves a failed base for last, then retries it', () => {
+    setStatus([['a', 'error']]);
+    act(() => button().click());
+    expect(executeBufferRefresh).toHaveBeenLastCalledWith(expect.objectContaining({ siteId: 'b' }));
+    setStatus([['a', 'error'], ['b', 'success'], ['c', 'success']]);
+    act(() => button().click());
+    expect(executeBufferRefresh).toHaveBeenLastCalledWith(expect.objectContaining({ siteId: 'a' }));
+  });
+
+  it('is disabled once every base is done', () => {
+    expect(button().disabled).toBe(false);
+    setStatus([['a', 'success'], ['b', 'success'], ['c', 'success']]);
+    expect(button().disabled).toBe(true);
   });
 });

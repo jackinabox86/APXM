@@ -51,7 +51,7 @@ export function deriveStaleness(
   const ageMs = Date.now() - updatedAt;
   const stale = sessionStale || ageMs > STALE_THRESHOLD_MS;
   return {
-    text: `updated ${formatRelativeTime(updatedAt)} ago`,
+    text: `${formatRelativeTime(updatedAt)} ago`,
     isStale: stale,
     colorClass: stale ? 'text-apxm-text/40' : 'text-apxm-text/50',
   };

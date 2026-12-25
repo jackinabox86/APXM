@@ -13,7 +13,7 @@ export function AlertsView() {
   const { ownUnread } = useAlertCounts();
 
   return (
-    <Panel title="Notifications" code="NOTS" summary={`${ownUnread} unread`}>
+    <Panel title="Notifications" summary={`${ownUnread} unread`}>
       <AlertsList />
     </Panel>
   );

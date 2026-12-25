@@ -76,4 +76,29 @@ describe('DetailSheet', () => {
     expect(container.querySelector('button[aria-label="Close ship view"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Close production view"]')).toBeNull();
   });
+
+  it('offers BURNACT and REPAIRACT for a base, and closes behind the one tapped', () => {
+    act(() => {
+      root.render(<DetailSheet />);
+      useGameState.getState().setDetailView({ type: 'burn', siteId: 's1', siteName: 'Alpha' });
+    });
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent === label);
+    expect(button('burnact')).toBeDefined();
+    act(() => button('repairact')!.click());
+    expect(useGameState.getState()).toMatchObject({
+      actTarget: { type: 'repair', siteId: 's1', siteName: 'Alpha' },
+      detailView: null,
+    });
+    act(() => useGameState.getState().setActiveTab('bases'));
+    expect(useGameState.getState().actTarget).toBeNull();
+  });
+
+  it('offers neither for a ship', () => {
+    act(() => {
+      root.render(<DetailSheet />);
+      useGameState.getState().setDetailView({ type: 'ship', shipId: 'sh1', shipName: 'Hauler' });
+    });
+    expect(container.textContent).not.toMatch(/burnact|repairact/);
+  });
 });

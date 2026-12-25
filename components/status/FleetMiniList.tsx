@@ -30,7 +30,7 @@ export function FleetMiniList({ handle }: { handle?: ReactNode }) {
 
   if (topShips.length === 0) {
     return (
-      <Panel title="Fleet" code="FLT" onViewAll={() => setActiveTab('fleet')} handle={handle} {...collapse}>
+      <Panel title="Fleet" onViewAll={() => setActiveTab('fleet')} handle={handle} {...collapse}>
         <p className={`text-xs ${apexUnresponsive && !shipsFetched ? 'text-status-critical' : 'text-apxm-muted'} ${emptyMessage.pulse ? 'animate-pulse' : ''}`}>
           {emptyMessage.text}
         </p>
@@ -39,7 +39,7 @@ export function FleetMiniList({ handle }: { handle?: ReactNode }) {
   }
 
   return (
-    <Panel title="Fleet" code="FLT" onViewAll={() => setActiveTab('fleet')} handle={handle} {...collapse}>
+    <Panel title="Fleet" onViewAll={() => setActiveTab('fleet')} handle={handle} {...collapse}>
       <div className="space-y-0">
         {topShips.map((ship) => (
           <div key={ship.id} className="flex items-center justify-between py-1">

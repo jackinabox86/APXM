@@ -1,6 +1,8 @@
 import { useGameState } from '../../stores/gameState';
 import { ConnectionStatusBadge, btnSecondary } from '../shared';
-import { BUILD_VERSION } from '../../lib/constants';
+import { useSitesStore } from '../../stores/entities';
+import { useRefreshState } from '../../stores/refreshState';
+import { executeBufferRefresh, buildBufferCommand } from '../../lib/buffer-refresh';
 import { useAlertCounts } from '../../hooks/useAlertCounts';
 
 /** Badge text: a real count up to 9, "9+" beyond — two glyphs max so the
@@ -27,9 +29,7 @@ function AlertsBell() {
         alertsViewOpen ? 'Close notifications' : `Open notifications, ${ownUnread} unread`
       }
       aria-pressed={alertsViewOpen}
-      // Off-centre in its tap area, so it sits as close to the cog as the cog
-      // does to SHOW APEX.
-      className={`relative -mr-1 pl-4 min-h-touch min-w-touch flex items-center justify-center ${
+      className={`relative mr-1 min-h-touch min-w-10 flex items-center justify-center ${
         alertsViewOpen ? 'text-prun-yellow' : 'text-apxm-muted hover:text-apxm-text'
       }`}
     >
@@ -51,7 +51,7 @@ function AlertsBell() {
       {ownUnread > 0 && (
         <span
           aria-hidden
-          className="absolute top-1.5 -right-1 min-w-[16px] h-4 px-1 flex items-center justify-center font-mono text-[10px] font-semibold leading-none bg-prun-yellow text-black"
+          className="absolute top-1.5 right-0 min-w-[16px] h-4 px-1 flex items-center justify-center font-mono text-[10px] font-semibold leading-none bg-prun-yellow text-black"
         >
           {formatUnreadBadge(ownUnread)}
         </span>
@@ -71,7 +71,7 @@ function SettingsCog() {
       onClick={() => setSettingsViewOpen(!settingsViewOpen)}
       aria-label={settingsViewOpen ? 'Close settings' : 'Open settings'}
       aria-pressed={settingsViewOpen}
-      className={`min-h-touch min-w-touch flex items-center justify-center ${
+      className={`min-h-touch min-w-10 flex items-center justify-center ${
         settingsViewOpen ? 'text-prun-yellow' : 'text-apxm-muted hover:text-apxm-text'
       }`}
     >
@@ -91,6 +91,52 @@ function SettingsCog() {
         <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
         <circle cx="12" cy="12" r="3" />
       </svg>
+    </button>
+  );
+}
+
+/**
+ * How many bases have been refreshed this session, over the connection state.
+ * Tapping anywhere on it refreshes the next base that has not been.
+ */
+function RefreshNextBase() {
+  const sites = useSitesStore((s) => s.entities);
+  const siteStatus = useRefreshState((s) => s.siteStatus);
+  const actionInFlight = useGameState((s) => s.actionInFlight);
+
+  const siteIds = Array.from(sites.keys());
+  const remaining = siteIds.filter((id) => siteStatus.get(id) !== 'success');
+  // A base that failed waits behind the untried ones, so it can't block them.
+  const nextId = remaining.find((id) => siteStatus.get(id) !== 'error') ?? remaining[0];
+  const refreshing = remaining.some((id) => siteStatus.get(id) === 'loading');
+  const done = siteIds.length > 0 && remaining.length === 0;
+  const disabled = !nextId || actionInFlight;
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() =>
+        nextId &&
+        executeBufferRefresh({ siteId: nextId, command: buildBufferCommand(nextId) })
+      }
+      aria-label="Refresh next base"
+      className="flex min-h-touch flex-col items-start justify-center gap-0.5 pr-4"
+    >
+      <span className="flex items-center gap-1.5 leading-none">
+        <span className={`text-xs ${done ? 'text-status-ok' : 'text-status-critical'}`}>
+          {siteIds.length - remaining.length}/{siteIds.length}
+        </span>
+        <span
+          aria-hidden
+          className={`text-base leading-none ${refreshing ? 'animate-spin' : ''} ${
+            disabled ? 'text-apxm-text/30' : 'text-apxm-text/70'
+          }`}
+        >
+          ↻
+        </span>
+      </span>
+      <ConnectionStatusBadge />
     </button>
   );
 }
@@ -117,22 +163,16 @@ export function Header() {
             <text x="64" y="94" textAnchor="middle" dominantBaseline="central" fill="#f7a600" fontFamily="'Courier New', monospace" fontWeight="bold" fontSize="54" letterSpacing="2">XM</text>
           </svg>
         </button>
-        {/* Identity + system state stack beside the logo: version over data
-            status. Keeps the left side "information" and the right side
-            "actions" (bell, cog, SHOW APEX), and frees the 320pt header's width. */}
-        <div className="flex flex-col justify-center gap-0.5 leading-none">
-          <span className="text-xs text-apxm-muted">{BUILD_VERSION}</span>
-          <ConnectionStatusBadge />
-        </div>
+        <RefreshNextBase />
       </div>
       <div className="flex items-center gap-1">
-        <AlertsBell />
         <SettingsCog />
+        <AlertsBell />
         <button
           onClick={() => setApexVisible(true)}
           className={`px-3 min-h-touch flex items-center ${btnSecondary}`}
         >
-          SHOW APEX
+          APEX
         </button>
       </div>
     </header>

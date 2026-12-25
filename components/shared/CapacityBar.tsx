@@ -6,6 +6,8 @@ interface CapacityBarProps {
   fill: StoreFill;
   /** Set where the bar sits on the plain background, which would hide its track. */
   onBackground?: boolean;
+  /** Leaves the label to screen readers. */
+  hideLabel?: boolean;
 }
 
 /** "FULL", "FULL IN 2D", or how full the store is now. Never rounds up to 100%. */
@@ -32,7 +34,7 @@ function describe(label: string, fill: StoreFill): string {
  * inbound cargo, with the state always spelled out so colour is never alone.
  * Label and status have fixed widths so bars line up down a list.
  */
-export function CapacityBar({ label, fill, onBackground = false }: CapacityBarProps) {
+export function CapacityBar({ label, fill, onBackground = false, hideLabel = false }: CapacityBarProps) {
   const now = Math.min(fill.ratio, 1) * 100;
   const inbound = Math.min(fill.inboundRatio * 100, 100 - now);
   const [barColor, textColor] = fill.isFull
@@ -47,7 +49,7 @@ export function CapacityBar({ label, fill, onBackground = false }: CapacityBarPr
       aria-label={describe(label, fill)}
       className="flex min-w-0 items-center gap-1.5 whitespace-nowrap font-mono text-[10px]"
     >
-      <span className="w-[3ch] text-apxm-text/70">{label}</span>
+      {!hideLabel && <span className="w-[3ch] text-apxm-text/70">{label}</span>}
       <div
         className={`flex h-2 min-w-0 flex-1 overflow-hidden rounded-sm ${
           onBackground ? 'bg-apxm-surface' : 'bg-apxm-bg'

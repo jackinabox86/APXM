@@ -72,6 +72,16 @@ export function createAddress(
   };
 }
 
+/** An address at an exchange station. */
+export function createStationAddress(naturalId = 'ANT'): PrunApi.Address {
+  return {
+    lines: [
+      { type: 'SYSTEM', entity: { id: nextId('sys'), naturalId: 'ZV-307', name: 'Antares' } },
+      { type: 'STATION', entity: { id: nextId('station'), naturalId, name: `${naturalId} Station` } },
+    ],
+  };
+}
+
 // ============================================================================
 // Materials
 // ============================================================================

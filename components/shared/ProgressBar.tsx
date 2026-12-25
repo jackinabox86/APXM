@@ -4,10 +4,12 @@ interface ProgressBarProps {
   current: number;
   max: number;
   color: BarColor;
-  /** Left label (e.g. "Cargo", "SF"). Omit to align a row under a labelled one. */
+  /** Left label, e.g. "SF". Omit where the unit says enough. */
   label?: string;
-  /** Optional unit suffix on the value (e.g. "t", "m³"). */
+  /** Unit after the value, e.g. "t" or "m³". */
   unit?: string;
+  /** Accessible name; defaults to the label. */
+  name?: string;
 }
 
 const colorStyles: Record<BarColor, string> = {
@@ -16,35 +18,31 @@ const colorStyles: Record<BarColor, string> = {
   'fuel-ftl': 'bg-bar-fuel-ftl',
 };
 
-/**
- * Dense ledger bar row: fixed label, then the value in a fixed right-aligned
- * column (labels and values adjacent, all rows share one edge), then the bar
- * fills the rest of the row. Used for ship cargo + fuel in the detail sheet.
- */
-export function ProgressBar({ current, max, color, label, unit }: ProgressBarProps) {
+/** Label, bar, then value on one line, compact enough for two side by side. */
+export function ProgressBar({ current, max, color, label, unit, name = label }: ProgressBarProps) {
   const percentage = max > 0 ? Math.min(100, (current / max) * 100) : 0;
+  const value = `${formatQty(current)}/${formatQty(max)}${unit ? ` ${unit}` : ''}`;
 
   return (
-    <div className="flex items-center gap-2">
-      <span className="w-12 shrink-0 text-xs text-apxm-text/70">{label}</span>
-      {/* Fits the longest usual value, "999.9 / 999.9 m³". */}
-      <span className="w-[16ch] shrink-0 text-right text-xs font-mono text-apxm-text/70 tabular-nums whitespace-nowrap">
-        {formatQty(current)} / {formatQty(max)}
-        {unit && <span className="text-apxm-text/55"> {unit}</span>}
-      </span>
-      <div className="flex-1 h-2 bg-apxm-bg rounded-sm overflow-hidden">
+    <div
+      role="img"
+      aria-label={`${name}: ${value}`}
+      className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-apxm-text/70"
+    >
+      {label && <span>{label}</span>}
+      <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-sm bg-apxm-surface">
         <div
           className={`h-full ${colorStyles[color]} transition-all motion-reduce:transition-none`}
           style={{ width: `${percentage}%` }}
         />
       </div>
+      <span className="font-mono tabular-nums">{value}</span>
     </div>
   );
 }
 
-/** Compact quantity: k-suffix ≥1000, one decimal for fractions, else integer. */
-function formatQty(n: number): string {
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-  if (Number.isInteger(n)) return `${n}`;
-  return n.toFixed(1);
+/** Compact quantity: k-suffix from 1000, at most one decimal and never a ".0". */
+export function formatQty(n: number): string {
+  const rounded = Number(n.toFixed(1));
+  return rounded >= 1000 ? `${Number((rounded / 1000).toFixed(1))}k` : `${rounded}`;
 }

@@ -19,7 +19,6 @@ export function InventoriesPanel({ handle }: { handle?: ReactNode }) {
   return (
     <Panel
       title="Inventories"
-      code="INV"
       onViewAll={() => setActiveTab('inventories')}
       handle={handle}
       {...collapse}

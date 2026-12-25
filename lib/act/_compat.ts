@@ -165,12 +165,14 @@ export const warehousesStore = {
 };
 
 // Static mapping of CX exchange codes to their station entity naturalIds.
-// These are fundamental game constants — the 4 commodity exchanges in PrUn.
-const CX_STATION_NATURAL_IDS: Record<string, string> = {
+// These are fundamental game constants — the 6 commodity exchanges in PrUn.
+export const CX_STATION_NATURAL_IDS: Record<string, string> = {
   AI1: 'ANT',  // Antares Industrial Exchange
   CI1: 'BEN',  // Benten Commodity Exchange
   NC1: 'MOR',  // Moria Transit Exchange
   IC1: 'HRT',  // Hort Trade Center
+  CI2: 'ARC',  // Arclight Commodity Exchange
+  NC2: 'HUB',  // Hubur Commodity Exchange
 };
 
 export const exchangesStore = {
@@ -185,8 +187,8 @@ export const exchangesStore = {
 };
 
 // The engine only reads ticker/weight/volume (cargo-fit checks and totals).
-// Main sources materials from the FIO reference store rather than the fork's
-// WS-derived store; MaterialInfo carries exactly the fields the engine needs.
+// The reference store is filled by the game's own material list at login and by
+// FIO before that; MaterialInfo carries exactly the fields the engine needs.
 export type Material = MaterialInfo;
 
 export const materialsStore = {

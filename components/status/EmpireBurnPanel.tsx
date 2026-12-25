@@ -51,8 +51,7 @@ export function EmpireBurnPanel({ handle }: { handle?: ReactNode }) {
 
   return (
     <Panel
-      title="Empire"
-      code="Burn"
+      title="Empire burn"
       {...collapse}
       summary={`${empire.rows.length} mats`}
       handle={handle}

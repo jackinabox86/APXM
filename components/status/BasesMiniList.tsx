@@ -56,7 +56,7 @@ export function BasesMiniList({ handle }: { handle?: ReactNode }) {
 
   if (topBases.length === 0) {
     return (
-      <Panel title="Bases" code="BS" onViewAll={() => setActiveTab('bases')} handle={handle} {...collapse}>
+      <Panel title="Bases" onViewAll={() => setActiveTab('bases')} handle={handle} {...collapse}>
         <p className={`text-xs ${apexUnresponsive && !sitesFetched ? 'text-status-critical' : 'text-apxm-muted'} ${emptyMessage.pulse ? 'animate-pulse' : ''}`}>
           {emptyMessage.text}
         </p>
@@ -65,7 +65,7 @@ export function BasesMiniList({ handle }: { handle?: ReactNode }) {
   }
 
   return (
-    <Panel title="Bases" code="BS" onViewAll={() => setActiveTab('bases')} handle={handle} {...collapse}>
+    <Panel title="Bases" onViewAll={() => setActiveTab('bases')} handle={handle} {...collapse}>
       {/* Three equal fixed columns keep the BURN/REPAIR/PROD chips a uniform
           width regardless of content (<1d vs 18/19 vs ✓), like material tiles. */}
       <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_3.5rem_3.5rem] gap-x-2 gap-y-1 items-center">

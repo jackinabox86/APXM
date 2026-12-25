@@ -11,11 +11,18 @@ import { ContractsView } from '../views/ContractsView';
 import { SettingsView } from '../views/SettingsView';
 import { AlertsView } from '../alerts';
 import { InventoriesView } from '../inventories';
+import { ActView } from '../act/ActView';
 
 function ViewContent() {
   const activeTab = useGameState((s) => s.activeTab);
   const alertsViewOpen = useGameState((s) => s.alertsViewOpen);
   const settingsViewOpen = useGameState((s) => s.settingsViewOpen);
+
+  const actTarget = useGameState((s) => s.actTarget);
+
+  if (actTarget) {
+    return <ActView key={`${actTarget.type}-${actTarget.siteId}`} target={actTarget} />;
+  }
 
   // The Notifications view sits in the tab content slot rather than as a
   // sheet, keeping detailView free for an alert's tap-through target.

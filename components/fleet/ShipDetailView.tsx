@@ -140,6 +140,16 @@ export function ShipDetailView({ shipId }: ShipDetailViewProps) {
         </div>
       )}
 
+      {/* The most-used action, so it leads. The other actions sit below the hold. */}
+      <button
+        type="button"
+        className={actionBtn}
+        disabled={running !== null || !ship.stationary}
+        onClick={() => setSendOpen(true)}
+      >
+        Flight control
+      </button>
+
       {/* Condition: value adjacent to the label (ledger style, not justify-between) */}
       <div className="flex items-center gap-2 text-xs">
         <span className="text-apxm-text/70">Condition</span>
@@ -156,11 +166,12 @@ export function ShipDetailView({ shipId }: ShipDetailViewProps) {
         </span>
       </div>
 
-      {/* Cargo: weight + volume */}
+      {/* Cargo: weight and volume side by side */}
       <div className="space-y-1">
-        <p className="text-[10px] uppercase tracking-wide text-apxm-text/55">Cargo</p>
-        <ProgressBar label="Weight" current={ship.cargo.current} max={ship.cargo.max} color="cargo" unit="t" />
-        <ProgressBar label="Vol" current={ship.cargoVolume.current} max={ship.cargoVolume.max} color="cargo" unit="m³" />
+        <div className="grid grid-cols-2 gap-4">
+          <ProgressBar name="Cargo weight" current={ship.cargo.current} max={ship.cargo.max} color="cargo" unit="t" />
+          <ProgressBar name="Cargo volume" current={ship.cargoVolume.current} max={ship.cargoVolume.max} color="cargo" unit="m³" />
+        </div>
         {holdContents.length > 0 && (
           <div className="flex flex-wrap gap-1.5 pt-1">
             {holdContents.map((item) => (
@@ -175,11 +186,10 @@ export function ShipDetailView({ shipId }: ShipDetailViewProps) {
         )}
       </div>
 
-      {/* Fuel: STL + FTL, whole units (fractional fuel adds noise here) */}
-      <div className="space-y-1">
-        <p className="text-[10px] uppercase tracking-wide text-apxm-text/55">Fuel</p>
-        <ProgressBar label="SF" current={Math.floor(ship.stlFuel.current)} max={Math.floor(ship.stlFuel.max)} color="fuel-stl" unit="m³" />
-        <ProgressBar label="FF" current={Math.floor(ship.ftlFuel.current)} max={Math.floor(ship.ftlFuel.max)} color="fuel-ftl" unit="m³" />
+      {/* Fuel: whole units (fractional fuel adds noise here) */}
+      <div className="grid grid-cols-2 gap-4">
+        <ProgressBar label="SF" current={Math.floor(ship.stlFuel.current)} max={Math.floor(ship.stlFuel.max)} color="fuel-stl" />
+        <ProgressBar label="FF" current={Math.floor(ship.ftlFuel.current)} max={Math.floor(ship.ftlFuel.max)} color="fuel-ftl" />
       </div>
 
       {/* Actions — cargo pair and refuel pair share a row (half each) */}
@@ -222,15 +232,6 @@ export function ShipDetailView({ shipId }: ShipDetailViewProps) {
           {refuelRow('stl', stlPlan)}
           {refuelRow('ftl', ftlPlan)}
         </div>
-
-        <button
-          type="button"
-          className={actionBtn}
-          disabled={running !== null || !ship.stationary}
-          onClick={() => setSendOpen(true)}
-        >
-          Flight control
-        </button>
 
         {!ship.stationary && (
           <p className="text-xs text-apxm-muted">In transit — dock for ship actions</p>

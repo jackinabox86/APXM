@@ -58,7 +58,7 @@ describe('deriveStaleness', () => {
 
     expect(result.isStale).toBe(false);
     expect(result.colorClass).toBe('text-apxm-text/50');
-    expect(result.text).toMatch(/^updated/);
+    expect(result.text).toBe('1m ago');
     expect(result.text).toContain('ago');
   });
 
@@ -90,7 +90,7 @@ describe('deriveStaleness', () => {
 
     expect(result.isStale).toBe(true);
     expect(result.colorClass).toBe('text-apxm-text/40');
-    expect(result.text).toMatch(/^updated/);
+    expect(result.text).toBe('1m ago');
   });
 
   it('exactly at the threshold is still fresh (source uses strict >)', () => {

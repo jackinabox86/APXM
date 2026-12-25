@@ -37,7 +37,12 @@ export type DetailView =
   | { type: 'inventory'; storeId: string; storeName: string; storeType: InventoryType }
   | { type: 'contract'; contractId: string; contractName: string };
 
-// Non-ALL filter values per view, used by the toggle collapse/revert rules
+/** The BURNACT / REPAIRACT form for one base, opened from its detail sheet. */
+export interface ActTarget {
+  type: 'burn' | 'repair';
+  siteId: string;
+  siteName: string;
+}
 
 /**
  * Shared filter-toggle rules for all view filter bars:
@@ -96,6 +101,9 @@ interface GameState {
   alertsViewOpen: boolean;
   /** Same, for Settings, opened from the header cog. */
   settingsViewOpen: boolean;
+  /** Set while a BURNACT / REPAIRACT form replaces the tab content. Leaving it
+   *  any way (back, a tab, the header) unmounts the form, which cancels a run. */
+  actTarget: ActTarget | null;
   setApexVisible: (visible: boolean) => void;
   setActiveTab: (tab: TabId) => void;
   setDetailView: (view: DetailView | null) => void;
@@ -103,6 +111,7 @@ interface GameState {
   setActionInFlight: (inFlight: boolean) => void;
   setAlertsViewOpen: (open: boolean) => void;
   setSettingsViewOpen: (open: boolean) => void;
+  setActTarget: (target: ActTarget | null) => void;
   toggleBurnFilter: (filter: BurnFilter) => void;
   toggleFleetFilter: (filter: FleetFilter) => void;
   toggleContractFilter: (filter: ContractFilter) => void;
@@ -121,17 +130,23 @@ export const useGameState = create<GameState>((set) => ({
   actionInFlight: false,
   alertsViewOpen: false,
   settingsViewOpen: false,
+  actTarget: null,
   setApexVisible: (apexVisible) => set({ apexVisible }),
   // A tab tap is also the way out of Notifications and Settings: the tab bar
   // stays visible beneath them, so leaving one open would show a tab lit for
   // content that isn't on screen.
-  setActiveTab: (activeTab) => set({ activeTab, alertsViewOpen: false, settingsViewOpen: false }),
+  setActiveTab: (activeTab) => 
+    set({ activeTab, alertsViewOpen: false, settingsViewOpen: false, actTarget: null }),
   setDetailView: (detailView) => set({ detailView }),
   setActConfirmPending: (actConfirmPending) => set({ actConfirmPending }),
   setActionInFlight: (actionInFlight) => set({ actionInFlight }),
   // Only one header view shows at a time, so opening either closes the other.
-  setAlertsViewOpen: (alertsViewOpen) => set({ alertsViewOpen, settingsViewOpen: false }),
-  setSettingsViewOpen: (settingsViewOpen) => set({ settingsViewOpen, alertsViewOpen: false }),
+  setAlertsViewOpen: (alertsViewOpen) => 
+    set({ alertsViewOpen, settingsViewOpen: false, actTarget: null }),
+  setSettingsViewOpen: (settingsViewOpen) => 
+    set({ settingsViewOpen, alertsViewOpen: false, actTarget: null }),
+  setActTarget: (actTarget) =>
+    set({ actTarget, detailView: null, alertsViewOpen: false, settingsViewOpen: false }),
   toggleBurnFilter: (filter) =>
     set((state) => ({
       burnFilters: toggleFilterSelection(state.burnFilters, filter),

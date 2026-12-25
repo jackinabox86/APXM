@@ -1,4 +1,3 @@
-import type { ReactNode } from 'react';
 import { formatBurnDays } from '../../lib/format-time';
 import type { SiteBurnSummary } from '../../core/burn';
 import { classifyRepairUrgency } from '../../core/repair';
@@ -21,47 +20,31 @@ interface SiteBurnCardProps {
   prodStatus: ProdStatus;
 }
 
-/**
- * A status tile that drills into its dimension's detail sheet. The keycap
- * affordance lives on the tile; this wraps it with the button semantics.
- */
-function DrillTile({
-  label,
-  value,
-  tone,
-  ariaLabel,
-  onActivate,
-}: {
-  label: string;
-  value: ReactNode;
-  tone: TileTone;
-  ariaLabel: string;
-  onActivate: () => void;
-}) {
+/** Width of the numbers column, shared so the header lines up with the rows. */
+const NUMBERS_WIDTH = 'w-[60%] shrink-0';
+
+/** Names the three number columns once, above the rows. */
+export function SiteBurnHeader() {
   return (
-    <span
-      role="button"
-      tabIndex={0}
-      onClick={onActivate}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') onActivate();
-      }}
-      aria-label={ariaLabel}
-      className="flex min-h-touch items-center"
-    >
-      <BaseStatusTile label={label} value={value} tone={tone} interactive />
-    </span>
+    <div className="sticky -top-4 z-10 flex justify-end bg-apxm-bg px-3 py-1">
+      <div
+        className={`${NUMBERS_WIDTH} grid grid-cols-3 gap-1.5 text-center text-xs font-semibold uppercase text-apxm-muted`}
+      >
+        <span>Burn</span>
+        <span>Repair</span>
+        <span>Prod</span>
+      </div>
+    </div>
   );
 }
 
 /**
- * Card for a single site: name, staleness, refresh, and the BURN / REPAIR /
- * PROD status tiles, over a line of storage and warehouse fill. Each tile is
- * a keycap that drills into its detail sheet (the burn breakdown that used to
- * expand inline now lives in the burn sheet); each bar opens its contents.
+ * Row for a single site: name over refresh and data age on the left; on the
+ * right the burn, repair and production numbers, each opening its detail
+ * sheet, over the base and warehouse fill bars, each opening its contents.
  */
 export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCardProps) {
-  const { siteId, siteName, burns, mostUrgent } = summary;
+  const { siteId, siteName, mostUrgent } = summary;
 
   const { text: stalenessText, colorClass: stalenessColor } = useSiteStaleness(siteId);
   const repairThresholds = useSettingsStore((s) => s.repairThresholds);
@@ -95,85 +78,68 @@ export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCar
     executeBufferRefresh({ siteId, command: buildBufferCommand(siteId) });
   }
 
+  const refreshIcon = isLoading ? '↻' : siteStatus === 'success' ? '✓' : siteStatus === 'error' ? '✗' : '↻';
+  const refreshColor = isLoading
+    ? 'text-apxm-muted cursor-wait'
+    : actionInFlight
+      ? 'text-apxm-muted opacity-30'
+      : siteStatus === 'success'
+        ? 'text-status-ok'
+        : siteStatus === 'error'
+          ? 'text-status-critical'
+          : 'text-apxm-text/70';
+
   return (
-    <div className="bg-apxm-surface border border-apxm-accent overflow-hidden">
-      <div className="w-full flex items-center justify-between gap-2 p-3">
-        {/* Site name + staleness */}
-        <div className="min-w-0">
-          <span className="font-semibold text-apxm-text">{siteName}</span>
-          {burns.length > 0 && (
-            <p className={`text-[11px] mt-0.5 ${stalenessColor}`}>{stalenessText}</p>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Refresh button */}
-          {showRefreshButton && (
-            <span
-              role="button"
-              tabIndex={0}
-              aria-disabled={refreshDisabled}
-              onClick={handleRefresh}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleRefresh();
-              }}
-              className={`min-h-touch w-8 flex items-center justify-center text-sm ${
-                isLoading
-                  ? 'text-apxm-muted cursor-wait'
-                  : actionInFlight
-                    ? 'text-apxm-muted opacity-30'
-                    : siteStatus === 'success'
-                    ? 'text-status-ok'
-                    : siteStatus === 'error'
-                      ? 'text-status-critical'
-                      : 'text-apxm-text/55 hover:text-prun-yellow'
-              }`}
-              aria-label={`Refresh ${siteName}`}
-            >
-              {isLoading ? (
-                <span className="animate-spin">↻</span>
-              ) : siteStatus === 'success' ? (
-                '✓'
-              ) : siteStatus === 'error' ? (
-                '✗'
-              ) : (
-                '↻'
-              )}
+    <div className="flex items-center gap-2 bg-apxm-surface px-3 py-1.5">
+      <div className="min-w-0 flex-1">
+        <span className="block truncate font-semibold text-apxm-text">{siteName}</span>
+        {showRefreshButton ? (
+          // The padding (cancelled by the margins) makes the tap area run to
+          // the row's edges, well past the small icon and text.
+          <button
+            type="button"
+            aria-disabled={refreshDisabled}
+            aria-label={`Refresh ${siteName}`}
+            onClick={handleRefresh}
+            className="-mb-1.5 -ml-3 -mt-2 flex w-[calc(100%+1.25rem)] items-center gap-1 pb-2.5 pl-3 pt-2 text-left"
+          >
+            <span aria-hidden className={`text-sm leading-none ${refreshColor} ${isLoading ? 'animate-spin' : ''}`}>
+              {refreshIcon}
             </span>
-          )}
+            <span className={`truncate text-[11px] ${stalenessColor}`}>{stalenessText}</span>
+          </button>
+        ) : (
+          <p className={`truncate text-[11px] ${stalenessColor}`}>{stalenessText}</p>
+        )}
+      </div>
 
-          {/* BURN / REPAIR / PROD — each drills into its detail sheet */}
-          <DrillTile
-            label="Burn"
+      <div className={NUMBERS_WIDTH}>
+        <div className="grid grid-cols-3 gap-1.5">
+          <BaseStatusTile
             value={mostUrgent ? formatBurnDays(mostUrgent.daysRemaining) : '—'}
             tone={burnTone}
             ariaLabel={`Burn detail for ${siteName}`}
             onActivate={() => setDetailView({ type: 'burn', siteId, siteName })}
           />
-          <DrillTile
-            label="Repair"
+          <BaseStatusTile
             value={repairAgeDays === null ? '—' : formatBurnDays(repairAgeDays)}
             tone={repairTone}
             ariaLabel={`Repair detail for ${siteName}`}
             onActivate={() => setDetailView({ type: 'repair', siteId, siteName })}
           />
-          <DrillTile
-            label="Prod"
+          <BaseStatusTile
             value={prodStatusLabel(prodStatus)}
             tone={prodTone}
             ariaLabel={`Production detail for ${siteName}`}
             onActivate={() => setDetailView({ type: 'production', siteId, siteName })}
           />
         </div>
-      </div>
-
-      {(inventory || warehouse) && (
-        // Fixed halves, so INV bars line up and compare across cards even
-        // where a base has no warehouse. The negative margin lets the tap
-        // areas use the padding above instead of making the card taller.
-        <div className="-mt-3 grid grid-cols-2 gap-4 px-3">
+        {/* Fixed halves, so the base bars line up and compare down the list
+            even where a base has no warehouse. */}
+        <div className="-mb-1.5 grid grid-cols-2 gap-3">
           {inventory ? (
             <StoreBarButton
+              compact
               storeId={inventory.storeId}
               storeName={siteName}
               storeType="BS"
@@ -184,6 +150,7 @@ export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCar
           )}
           {warehouse && (
             <StoreBarButton
+              compact
               storeId={warehouse.storeId}
               storeName={siteName}
               storeType="WAR"
@@ -191,7 +158,7 @@ export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCar
             />
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

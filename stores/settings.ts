@@ -51,7 +51,7 @@ interface SettingsState {
   /** User's Status-tab panel order. Untrusted (storage) — reconciled against
    *  STATUS_PANEL_IDS by the view, which drops unknowns and appends new panels. */
   statusPanelOrder: string[];
-  /** Status-tab panels the user has turned off. Listing the hidden ones means
+  /** Status-tab panels that are turned off. Listing the hidden ones means
    *  a new panel starts out shown. */
   hiddenStatusPanels: string[];
   /** Status-tab panels folded down to their titlebar. */
@@ -117,7 +117,8 @@ const initialState: SettingsState = {
   uiTheme: DEFAULT_THEME_ID,
   rprunFeaturesDisabled: false,
   statusPanelOrder: [...STATUS_PANEL_IDS],
-  hiddenStatusPanels: [],
+  // The Bases panel already covers burn; Settings can turn this one back on.
+  hiddenStatusPanels: ['empire'],
   // Empire is a long drill-when-needed list, so it alone starts folded.
   collapsedStatusPanels: ['empire'],
   noBuy: [],

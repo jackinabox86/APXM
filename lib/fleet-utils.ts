@@ -24,6 +24,20 @@ export function shipPhase(flight: PrunApi.Flight | undefined): {
   return { phase: segment ? segmentStatus(segment.type) : STATIONARY, stationary: false };
 }
 
+/** Where a ship is, in the order the fleet lists show them. */
+export type ShipLocation = 'away' | 'at-cx' | 'transit';
+
+/** Every station has an exchange, so parked at a station is parked at a CX. */
+export function shipLocation(
+  ship: PrunApi.Ship,
+  flight: PrunApi.Flight | undefined
+): ShipLocation {
+  if (!shipPhase(flight).stationary) return 'transit';
+  // A finished flight can outlive the arrival, before the ship's address updates.
+  const address = flight ? flight.destination : ship.address;
+  return address?.lines.some((line) => line.type === 'STATION') ? 'at-cx' : 'away';
+}
+
 /**
  * Extracts a human-readable destination name from an address.
  * Derives display names for unnamed planets in named systems.

@@ -11,6 +11,7 @@ let root: Root;
 
 beforeEach(() => {
   useSettingsStore.getState().reset();
+  useSettingsStore.setState({ hiddenStatusPanels: [] });
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -28,12 +29,19 @@ const expanded = () =>
   );
 
 describe('collapsing Status panels', () => {
+  it('leaves Empire burn off until Settings turns it on', () => {
+    act(() => void useSettingsStore.getState().reset());
+    expect(Object.keys(expanded())).toEqual(['Bases', 'Fleet', 'Contracts', 'Inventories']);
+    act(() => void useSettingsStore.getState().toggleStatusPanel('empire'));
+    expect(Object.keys(expanded())).toContain('Empire burn');
+  });
+
   it('starts with every movable panel open except Empire', () => {
     expect(expanded()).toEqual({
       Bases: true,
       Fleet: true,
       Contracts: true,
-      Empire: false,
+      'Empire burn': false,
       Inventories: true,
     });
   });
@@ -48,7 +56,7 @@ describe('collapsing Status panels', () => {
       Bases: true,
       Fleet: false,
       Contracts: true,
-      Empire: true,
+      'Empire burn': true,
       Inventories: true,
     });
   });

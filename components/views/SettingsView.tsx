@@ -85,7 +85,7 @@ function DevRefreshModePane() {
   }
 
   return (
-    <Panel title="Refresh Mode" code="DEV">
+    <Panel title="Refresh Mode">
       <div className="space-y-3">
         <div className="flex gap-2">
           {refreshModeOptions.map((option) => (
@@ -194,7 +194,7 @@ function DevBufferCardsPane() {
     : 0;
 
   return (
-    <Panel title="Buffer Cards" code="DEV">
+    <Panel title="Buffer Cards">
       <div className="space-y-3">
         <p className="text-xs text-apxm-muted">
           Driven actions leave junk cards in the BUFFER stack. Scan, pick

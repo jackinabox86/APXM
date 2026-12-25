@@ -1,5 +1,5 @@
 export { ConnectionStatusBadge } from './ConnectionStatusBadge';
-export { Panel } from './Panel';
+export { Card, Panel } from './Panel';
 export { btnSecondary, btnPrimary, btnPress, btnSegment } from './button';
 export { TimeBadge } from './TimeBadge';
 export { FilterBar, type FilterOption } from './FilterBar';

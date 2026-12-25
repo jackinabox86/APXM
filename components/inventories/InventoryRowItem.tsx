@@ -34,8 +34,8 @@ export function InventoryRowItem({
   return (
     <button
       type="button"
-      className={`grid w-full min-h-touch grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-center gap-3 text-left hover:bg-apxm-accent/30 active:bg-apxm-accent/50 ${
-        boxed ? 'px-3 bg-apxm-surface border border-apxm-accent' : ''
+      className={`grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-center gap-3 text-left hover:bg-apxm-accent/30 active:bg-apxm-accent/50 ${
+        boxed ? 'min-h-touch px-3 bg-apxm-surface border border-apxm-accent' : 'py-1'
       }`}
       onClick={() =>
         setDetailView(

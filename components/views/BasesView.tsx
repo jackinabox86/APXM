@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { FilterBar, type FilterOption, DataGate, type RequiredStore } from '../shared';
-import { SiteBurnCard } from '../burn/SiteBurnCard';
+import { SiteBurnCard, SiteBurnHeader } from '../burn/SiteBurnCard';
 import { useRepairStatus, useProdStatuses } from '../burn';
 import { useFilteredBurns, type BurnFilter } from './hooks';
 import { useSitesStore } from '../../stores/entities/sites';
@@ -60,7 +60,8 @@ export function BasesView() {
             No bases match the selected filter
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-1">
+            <SiteBurnHeader />
             {summaries.map((summary) => (
               <SiteBurnCard
                 key={summary.siteId}

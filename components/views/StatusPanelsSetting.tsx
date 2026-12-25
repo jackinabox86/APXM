@@ -32,7 +32,7 @@ export function StatusPanelsSetting() {
                     type="button"
                     aria-pressed={shown === show}
                     onClick={() => shown !== show && toggle(id)}
-                    className={`w-16 min-h-touch ${btnSegment(shown === show)}`}
+                    className={`w-16 h-8 ${btnSegment(shown === show)}`}
                   >
                     {show ? 'Show' : 'Hide'}
                   </button>

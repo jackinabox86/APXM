@@ -14,5 +14,5 @@ export function StorageAge() {
   // Live stock is pushed as it changes, so a quiet hour does not make it old.
   if (source === 'websocket' && !sessionStale) return null;
   const { text, colorClass } = deriveStaleness({ source, updatedAt: lastUpdated }, sessionStale);
-  return <p className={`mb-2 text-[11px] ${colorClass}`}>{text}</p>;
+  return <p className={`mb-2 text-[11px] ${colorClass}`}>Stock: {text}</p>;
 }

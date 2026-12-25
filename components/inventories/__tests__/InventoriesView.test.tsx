@@ -164,7 +164,7 @@ describe('InventoriesPanel', () => {
   it('shows the five fullest and opens the INV tab', () => {
     render(<InventoriesPanel />);
     expect(bars()).toEqual(['INV', 'SHP', 'SHP', 'WAR', 'INV']);
-    act(() => button('View\u00a0all').click());
+    act(() => button('View all').click());
     expect(useGameState.getState().activeTab).toBe('inventories');
   });
 });

@@ -119,7 +119,7 @@ export function ContractsMiniList({ handle }: { handle?: ReactNode }) {
 
   if (topContracts.length === 0) {
     return (
-      <Panel title="Contracts" code="CONT" onViewAll={() => setActiveTab('contracts')} handle={handle} {...collapse}>
+      <Panel title="Contracts" onViewAll={() => setActiveTab('contracts')} handle={handle} {...collapse}>
         <p className={`text-xs ${apexUnresponsive && !contractsFetched ? 'text-status-critical' : 'text-apxm-muted'} ${emptyMessage.pulse ? 'animate-pulse' : ''}`}>
           {emptyMessage.text}
         </p>
@@ -128,7 +128,7 @@ export function ContractsMiniList({ handle }: { handle?: ReactNode }) {
   }
 
   return (
-    <Panel title="Contracts" code="CONT" onViewAll={() => setActiveTab('contracts')} handle={handle} {...collapse}>
+    <Panel title="Contracts" onViewAll={() => setActiveTab('contracts')} handle={handle} {...collapse}>
       <div className="space-y-0">
         {topContracts.map((contract) => {
           const tileConfig = statusTileConfig[contract.status];

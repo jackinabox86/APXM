@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { useGameState, type DetailView } from '../../stores/gameState';
+import { useGameState, type DetailView, type SiteDetailType } from '../../stores/gameState';
 import type { InventoryType } from '../../core/inventories';
 import { ProductionView } from '../production';
 import { BurnDetailView, RepairDetailView } from '../burn';
 import { ShipDetailView } from '../fleet';
 import { InventoryDetailView } from '../inventories';
+import { btnPrimary } from '../shared/button';
 import { ContractDetailView, ContractTerminateButton } from '../contracts';
 
 const storeLabels: Record<InventoryType, string> = {
@@ -41,6 +42,31 @@ function detailTitle(detailView: DetailView): string {
     default:
       return detailView.siteName;
   }
+}
+
+type SiteDetail = Extract<DetailView, { type: SiteDetailType }>;
+
+function isSiteDetail(view: DetailView): view is SiteDetail {
+  return 'siteId' in view;
+}
+
+/** Opens BURNACT or REPAIRACT for the base the sheet is about. */
+function ActButtons({ siteId, siteName }: SiteDetail) {
+  const setActTarget = useGameState((s) => s.setActTarget);
+  return (
+    <div className="mr-auto flex shrink-0 gap-2">
+      {(['burn', 'repair'] as const).map((type) => (
+        <button
+          key={type}
+          type="button"
+          onClick={() => setActTarget({ type, siteId, siteName })}
+          className={`h-8 px-2 ${btnPrimary}`}
+        >
+          {type}act
+        </button>
+      ))}
+    </div>
+  );
 }
 
 /**
@@ -116,6 +142,7 @@ export function DetailSheet() {
             </p>
             <h2 className="font-semibold text-apxm-text truncate">{detailTitle(detailView)}</h2>
           </div>
+          {isSiteDetail(detailView) && <ActButtons {...detailView} />}
           {detailView.type === 'contract' && (
             <ContractTerminateButton contractId={detailView.contractId} />
           )}
