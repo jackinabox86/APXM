@@ -2,11 +2,9 @@ import { defineConfig } from 'wxt';
 
 export default defineConfig({
   modules: ['@wxt-dev/module-react'],
-  // WXT zips gitignored files too; CLAUDE.md is kept in a private repo.
-  zip: { excludeSources: ['CLAUDE.md'] },
   manifest: {
-    name: 'APXM',
-    description: 'A mobile browser extension for Prosperous Universe',
+    name: 'OOG Mobile Fork',
+    description: "OOG fork of Zillatron's APXM mobile skin for Prosperous Universe",
     permissions: ['storage'],
     host_permissions: [
       'https://apex.prosperousuniverse.com/*',
@@ -20,7 +18,7 @@ export default defineConfig({
     ],
     browser_specific_settings: {
       gecko: {
-        id: 'apxm@27bit.dev',
+        id: '{35dd3136-cfd9-430f-81f3-14dfea993579}',
         strict_min_version: '142.0',
         // WXT's manifest types lag this AMO field, but Firefox requires it for
         // the data-collection disclosure. Valid at runtime; types are behind.

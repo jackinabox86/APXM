@@ -1,6 +1,6 @@
 {
   "name": "apxm",
-  "version": "1.4.0",
+  "version": "1.4.0.1",
   "description": "APXM — Mobile interface for Prosperous Universe",
   "type": "module",
   "scripts": {
@@ -11,14 +11,15 @@
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "postinstall": "wxt prepare",
-    "test": "vitest"
+    "test": "vitest",
+    "typecheck": "tsc --noEmit"
   },
   "keywords": [],
   "author": "",
   "license": "MIT",
   "packageManager": "pnpm@10.28.2",
   "dependencies": {
-    "@prun/link": "git+ssh://git@github.com/Zillatron27/PrUn-Link.git#v1.0.0",
+    "@prun/link": "workspace:*",
     "@wxt-dev/module-react": "^1.1.5",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
@@ -26,8 +27,6 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
-    "@fontsource/ibm-plex-mono": "^5.2.7",
-    "@fontsource/ibm-plex-sans": "^5.2.8",
     "@thedutchcoder/postcss-rem-to-px": "^0.0.2",
     "@types/react": "^19.2.10",
     "@types/react-dom": "^19.2.3",

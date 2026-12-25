@@ -23,6 +23,7 @@ import { useUserStore } from './user';
 import { useWarehouseStore, type WarehouseLocation } from './warehouses';
 import { useExchangeStore } from './exchanges';
 import { useCxobStore } from './cxob';
+import { useMaterialsStore, type MaterialInfo } from './reference';
 
 type MessageHandler = (msg: ProcessedMessage) => void;
 const typeHandlers = new Map<string, MessageHandler>();
@@ -742,6 +743,42 @@ export function initMessageHandlers(): void {
       warn('WAREHOUSE_STORAGE_REMOVED: unexpected payload structure', payload);
       useConnectionStore.getState().incrementDiscarded();
     }
+  });
+
+  // ============================================================================
+  // Materials — the game's own list, so buys and transfers don't depend on FIO
+  // ============================================================================
+
+  typeHandlers.set('WORLD_MATERIAL_CATEGORIES', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as { categories?: unknown } | null;
+    if (!Array.isArray(payload?.categories)) {
+      warn('WORLD_MATERIAL_CATEGORIES: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
+      return;
+    }
+    const materials: MaterialInfo[] = [];
+    for (const category of payload.categories as Partial<PrunApi.MaterialCategory>[]) {
+      if (!Array.isArray(category?.materials)) continue;
+      for (const m of category.materials as Partial<PrunApi.Material>[]) {
+        if (
+          typeof m?.ticker === 'string' &&
+          typeof m.name === 'string' &&
+          typeof m.weight === 'number' &&
+          typeof m.volume === 'number'
+        ) {
+          materials.push({
+            ticker: m.ticker,
+            name: m.name,
+            category: category.name ?? '',
+            weight: m.weight,
+            volume: m.volume,
+          });
+        }
+      }
+    }
+    if (materials.length === 0) return;
+    useMaterialsStore.getState().setMany(materials);
+    useMaterialsStore.getState().setFetched('websocket');
   });
 
   // ============================================================================

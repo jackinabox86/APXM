@@ -2,6 +2,8 @@
 
 APXM is a mobile browser extension for [Prosperous Universe](https://prosperousuniverse.com) that overlays mobile APEX with a modern touch-optimised interface. It shows your empire status auto-magically and lets you control ships, manage inventories and work with contracts directly from the overlay.
 
+> **This is a fork** of [Zillatron27/APXM](https://github.com/Zillatron27/APXM), published as OOG Mobile Fork. It adds BURNACT and REPAIRACT, which buy and transfer supplies and repair materials, and its own layout.
+
 Part of the [27Bit Industries](https://27bit.dev) tool suite for Prosperous Universe. More screenshots on the [APXM page](https://27bit.dev/apxm/).
 
 ## Features

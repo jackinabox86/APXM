@@ -1,7 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import { App } from '../components/App';
 import type { ProcessedMessage } from '@prun/link';
-import { initMessageBridge, onMessage } from '@prun/link/message-bus/content-bridge';
+import { initMessageBridge, onMessage, dispatchMessage } from '@prun/link/message-bus/content-bridge';
+import { installScriptBlocker, restoreBlockedScripts } from '@prun/link/script-control';
+import { installInlineProxy, RAW_FRAME_CHANNEL } from '@prun/link/inline-proxy';
+import { decodeFrame } from '@prun/link/socket-io';
 import { useConnectionStore } from '../stores/connection';
 import { useSettingsStore, waitForSettingsHydration } from '../stores/settings';
 import { initMessageHandlers, processMessage } from '../stores/message-handlers';
@@ -15,7 +18,6 @@ import { startAutoRefresh } from '../lib/buffer-refresh';
 import { useSitesStore } from '../stores/entities';
 import { applyTheme } from '../lib/theme';
 import { startSessionStalenessMonitor } from '../lib/session-staleness';
-import '../assets/fonts.css';
 import '../assets/styles.css';
 
 export default defineContentScript({
@@ -49,6 +51,14 @@ export default defineContentScript({
       return;
     }
 
+    // Hold APEX's scripts and swap in the WebSocket proxy before any page
+    // script runs. Doing both here, synchronously, beats a cached APEX bundle
+    // that would race the injected ws-interceptor.js. The inline proxy is a
+    // plain constructor, so Refined PrUn can wrap it. Chrome MV3's CSP refuses
+    // inline scripts; ws-interceptor.js then installs its own proxy.
+    installScriptBlocker();
+    const inlineProxyInstalled = installInlineProxy();
+
     const debug = isDebugEnabled();
 
     if (debug) {
@@ -61,33 +71,29 @@ export default defineContentScript({
       );
     }
 
-    // 1. Inject main-world interceptor (includes script blocker)
-    injectScript('/ws-interceptor.js', { keepInDom: true });
-    if (debug) markStep(3, 'ok');
-
-    // 2. Poll for OUR interceptor's readiness (apxmInterceptor, not the shared
-    //    prunLinkInterceptor — a shared 'ready' could be another extension's).
-    //    Always poll — without this wait the bridge initializes before the
-    //    interceptor is ready (race condition on Orion).
-    const interceptorReady = await pollForAttribute('apxmInterceptor', 'ready', 3000);
-    if (debug) markStep(4, interceptorReady ? 'ok' : 'fail');
-    if (!interceptorReady) {
-      if (debug) markFailed(4, 'timeout (3s)');
-      warn('Interceptor failed to initialize within 3s — aborting');
-      return;
-    }
-
-    // Our interceptor sets the conflict flag (before its readiness signal) when
-    // it found another @prun/link interceptor already installed. Surface it so
-    // the overlay can name the cause instead of guessing maintenance.
-    if (document.documentElement.dataset.prunLinkConflict === 'true') {
-      useConnectionStore.getState().setInterceptorConflict(true);
-      warn('Another PrUn extension is intercepting the WebSocket — APXM may be starved');
-    }
-
-    // 3. Init message bridge (handler registry)
+    // 3. Init message bridge. Before the interceptor: the inline proxy can
+    //    deliver frames before ws-interceptor.js has loaded.
     initMessageBridge();
     if (debug) markStep(5, 'ok');
+
+    // The inline proxy can't import the decoder, so it posts raw frames and
+    // they are decoded here, then join the same subscribers.
+    window.addEventListener('message', (event) => {
+      if (event.source !== window) return;
+      const frame = event.data as { ch?: unknown; d?: unknown; dir?: string; sz?: number } | null;
+      if (!frame || frame.ch !== RAW_FRAME_CHANNEL) return;
+      const { d: raw, dir, sz } = frame;
+      const text =
+        typeof raw === 'string'
+          ? raw
+          : raw instanceof ArrayBuffer
+            ? new TextDecoder().decode(raw)
+            : null;
+      if (text === null) return;
+      for (const msg of decodeFrame(text, dir === 'o' ? 'outbound' : 'inbound', sz ?? text.length)) {
+        dispatchMessage(msg);
+      }
+    });
 
     // 4. Build message handler map (local to APXM, not registered on bridge)
     initMessageHandlers();
@@ -157,11 +163,43 @@ export default defineContentScript({
       }
     });
 
-    // 5b'. In-session staleness heartbeat (#7): flags silent message loss
+    // 5a. Inject the main-world interceptor (XHR proxy, page bridges, and the
+    //     WebSocket proxy where the inline one was refused).
+    injectScript('/ws-interceptor.js', { keepInDom: true });
+    if (debug) markStep(3, 'ok');
+
+    // 5b. Poll for OUR interceptor's readiness (apxmInterceptor, not the shared
+    //     prunLinkInterceptor — a shared 'ready' could be another extension's).
+    const interceptorReady = await pollForAttribute('apxmInterceptor', 'ready', 3000);
+
+    // Always let APEX load, even with no interceptor. Where the inline proxy was
+    // refused by CSP, a script inserted from this world would be refused too, so
+    // the main world inserts them instead.
+    restoreBlockedScripts({ viaMainWorld: interceptorReady && !inlineProxyInstalled });
+
+    if (debug) markStep(4, interceptorReady || inlineProxyInstalled ? 'ok' : 'fail');
+    if (!interceptorReady) {
+      if (!inlineProxyInstalled) {
+        if (debug) markFailed(4, 'timeout (3s)');
+        warn('Interceptor failed to initialize within 3s — aborting');
+        return;
+      }
+      warn('ws-interceptor.js timed out — continuing on the inline proxy');
+    }
+
+    // Our interceptor sets the conflict flag (before its readiness signal) when
+    // it found another @prun/link interceptor already installed. Surface it so
+    // the overlay can name the cause instead of guessing maintenance.
+    if (document.documentElement.dataset.prunLinkConflict === 'true') {
+      useConnectionStore.getState().setInterceptorConflict(true);
+      warn('Another PrUn extension is intercepting the WebSocket — APXM may be starved');
+    }
+
+    // In-session staleness heartbeat (#7): flags silent message loss
     // (backgrounding, tab suspension) through the data-source indicators.
     startSessionStalenessMonitor();
 
-    // 5b. Detect unresponsive APEX — if no messages arrive within 5s, flag it
+    // Detect unresponsive APEX — if no messages arrive within 5s, flag it
     const APEX_TIMEOUT_MS = 5000;
     setTimeout(() => {
       if (useConnectionStore.getState().messageCount === 0) {

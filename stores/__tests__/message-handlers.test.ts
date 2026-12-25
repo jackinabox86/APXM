@@ -32,6 +32,7 @@ import { useUserStore } from '../user';
 import { useWarehouseStore } from '../warehouses';
 import { useExchangeStore } from '../exchanges';
 import { useCxobStore } from '../cxob';
+import { useMaterialsStore } from '../reference';
 
 // Dispatch using the REAL wire shape: the decoded game message wraps its data
 // as { messageType, payload }, so ProcessedMessage.payload carries that whole
@@ -271,6 +272,29 @@ describe('message-handlers', () => {
       });
 
       expect(useStorageStore.getState().getById('store-1')?.weightLoad).toBe(200);
+    });
+  });
+
+  describe('WORLD_MATERIAL_CATEGORIES', () => {
+    it('fills the material list without FIO, skipping malformed entries', () => {
+      useMaterialsStore.getState().clear();
+      dispatchMessage('WORLD_MATERIAL_CATEGORIES', {
+        categories: [
+          {
+            id: 'c1',
+            name: 'fuels',
+            materials: [
+              { id: 'm1', ticker: 'SF', name: 'stlFuel', weight: 0.06, volume: 0.06 },
+              { id: 'm2', ticker: 'BAD' },
+            ],
+          },
+          null,
+        ],
+      });
+      expect(useMaterialsStore.getState().getAll()).toEqual([
+        { ticker: 'SF', name: 'stlFuel', category: 'fuels', weight: 0.06, volume: 0.06 },
+      ]);
+      expect(useMaterialsStore.getState().fetched).toBe(true);
     });
   });
 

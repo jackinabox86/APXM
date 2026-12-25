@@ -1,13 +1,15 @@
 /**
  * Main-world WebSocket interceptor script
  *
- * Thin orchestrator: wires shared library components to block Prun scripts,
- * install proxies, and emit decoded messages to the content script bridge.
+ * Thin orchestrator: wires shared library components to install proxies and
+ * emit decoded messages to the content script bridge. The content script owns
+ * script blocking: it runs synchronously at document_start, earlier than this
+ * injected script can.
  */
 
 import { installWebSocketProxy, installXHRProxy, setMessageCallback } from '@prun/link/socket-io';
 import { emitMessage } from '@prun/link/message-bus/main-world';
-import { installScriptBlocker, restoreBlockedScripts } from '@prun/link/script-control';
+import { installMainWorldRestorer } from '@prun/link/script-control';
 import type { ProcessedMessage } from '@prun/link';
 import { installFiberBridge } from '../lib/act/fiber-bridge-main';
 import { installInputBridge } from '../lib/act/input-bridge-main';
@@ -33,27 +35,24 @@ export default defineUnlistedScript(() => {
   const competingInterceptor =
     document.documentElement.dataset.prunLinkInterceptor === 'ready';
 
-  // 1. Install script blocker FIRST (blocks Prun from loading)
-  installScriptBlocker();
-
-  // 2. Set up message callback
+  // 1. Set up message callback
   setMessageCallback(handleMessage);
 
-  // 3. Install WebSocket proxy
+  // 2. Install WebSocket proxy (a no-op when the inline proxy is already in)
   installWebSocketProxy();
 
-  // 4. Install XHR proxy (for polling fallback)
+  // 3. Install XHR proxy (for polling fallback)
   installXHRProxy();
 
-  // 5. Restore blocked scripts (they now load through proxied WebSocket)
-  restoreBlockedScripts();
+  // 4. Re-insert APEX's scripts when the content script asks (Chrome MV3)
+  installMainWorldRestorer();
 
-  // 6. Fiber bridge responder — answers content-script probes for React
+  // 5. Fiber bridge responder — answers content-script probes for React
   // fiber props (page-world expandos the isolated world can't see), used by
   // the ship-refuel target selection.
   installFiberBridge();
 
-  // 7. Input bridge responder — performs typing/key/click sequences in the
+  // 6. Input bridge responder — performs typing/key/click sequences in the
   // main world; content-world synthetic events update input values but do
   // not drive APEX's React (send-ship destination selection).
   installInputBridge();

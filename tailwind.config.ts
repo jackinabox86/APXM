@@ -1,7 +1,7 @@
 import type { Config } from 'tailwindcss';
 
 export default {
-  content: ['./entrypoints/**/*.{ts,tsx}', './components/**/*.{ts,tsx}', './assets/**/*.css'],
+  content: ['./entrypoints/**/*.{ts,tsx}', './components/**/*.{ts,tsx}', './hooks/**/*.{ts,tsx}', './assets/**/*.css'],
   darkMode: 'class',
   theme: {
     extend: {
@@ -36,13 +36,6 @@ export default {
           'fuel-stl': 'rgb(var(--apxm-bar-fuel-stl-rgb) / <alpha-value>)',
           'fuel-ftl': 'rgb(var(--apxm-bar-fuel-ftl-rgb) / <alpha-value>)',
         },
-      },
-      fontFamily: {
-        // IBM Plex, bundled via assets/fonts.css. Sans carries structure
-        // (titles, names, body); mono carries all data (numbers, tickers,
-        // codes, labels, tabs, nav) per the Retro Terminal screen style.
-        sans: ['IBM Plex Sans', 'system-ui', 'sans-serif'],
-        mono: ['IBM Plex Mono', 'ui-monospace', 'monospace'],
       },
       minHeight: {
         touch: '44px',
