@@ -121,9 +121,9 @@ describe('Header refresh-next-base button', () => {
   afterEach(() => act(() => useSitesStore.getState().clear()));
 
   it('counts refreshed bases and refreshes the next one', () => {
-    expect(button().textContent).toContain('0/3');
+    expect(container.textContent).toContain('0/3');
     setStatus([['a', 'success']]);
-    expect(button().textContent).toContain('1/3');
+    expect(container.textContent).toContain('1/3');
     act(() => button().click());
     expect(executeBufferRefresh).toHaveBeenCalledWith(expect.objectContaining({ siteId: 'b' }));
   });

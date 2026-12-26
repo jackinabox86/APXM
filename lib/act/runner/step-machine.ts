@@ -25,6 +25,9 @@ interface StepMachineOptions {
   onEnd: () => void;
   onStatusChanged: (status: string, keepReady?: boolean) => void;
   onActReady: () => void;
+  /** Click APEX's confirmation for the user whatever settings.autoConfirm says.
+   *  BURNACT and REPAIRACT set it: the owner's tap on ACT is the go-ahead. */
+  autoConfirm?: boolean;
 }
 
 const AssertionError = new Error('Assertion failed');
@@ -153,7 +156,8 @@ export class StepMachine {
           // Read at use time so a settings change mid-run takes effect on the
           // next step. Default false: the user taps APEX's CONFIRM themselves
           // (action-authorisation rule); auto-click is opt-in.
-          const autoConfirm = useSettingsStore.getState().autoConfirm;
+          const autoConfirm =
+            this.options.autoConfirm ?? useSettingsStore.getState().autoConfirm;
           this.options.onStatusChanged(
             autoConfirm
               ? 'Waiting for action feedback...'

@@ -102,6 +102,7 @@ export function ActView({ target }: { target: ActTarget }) {
       },
       onStatusChanged: setStatus,
       onActReady: () => setIsActReady(true),
+      autoConfirm: true,
     });
   });
 

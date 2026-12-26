@@ -33,8 +33,8 @@ function AttentionTile({ count, label, description, tier, onClick }: AttentionTi
       aria-label={`${count} ${description}`}
       className={`flex-1 flex h-8 items-center justify-center gap-1.5 whitespace-nowrap border ${tierClasses[resolved]} ${btnPress}`}
     >
-      <span className="text-sm font-semibold">{count}</span>
-      <span className="text-[10px] uppercase tracking-wide">{label}</span>
+      <span className="text-trim text-sm font-semibold leading-none">{count}</span>
+      <span className="text-trim text-[10px] uppercase leading-none tracking-wide">{label}</span>
     </button>
   );
 }
@@ -44,7 +44,7 @@ function AttentionTile({ count, label, description, tier, onClick }: AttentionTi
  * loud signals across the empire as tier-tinted, tappable counts:
  *   BURN — bases out of supply imminently (critical burn)
  *   PROD — bases with stopped or partial production (idle CapEx / halted output)
- *   OFF CX — ships parked anywhere other than an exchange
+ *   LANDED — ships parked anywhere other than an exchange
  * Each tile drills to the relevant tab. Counts duplicate the detail panels below
  * by design — this is the glance, those are the detail.
  */
@@ -71,7 +71,7 @@ export function AttentionPanel() {
     return { count: stopped + partial, tier: stopped > 0 ? 'critical' : 'warning' } as const;
   }, [prodStatuses]);
 
-  const offCxCount = useMemo(() => {
+  const landedCount = useMemo(() => {
     return useShipsStore
       .getState()
       .getAll()
@@ -98,8 +98,8 @@ export function AttentionPanel() {
         onClick={go('bases')}
       />
       <AttentionTile
-        count={offCxCount}
-        label="Off CX"
+        count={landedCount}
+        label="Landed"
         description="ships stationary away from an exchange"
         tier="info"
         onClick={go('fleet')}

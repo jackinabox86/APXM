@@ -9,10 +9,15 @@ import { Logger } from '../runner/logger';
 import { useSitesStore } from '../../../stores/entities/sites';
 import { useStorageStore } from '../../../stores/entities/storage';
 import { useWorkforceStore } from '../../../stores/entities/workforce';
+import { useShipsStore } from '../../../stores/entities/ships';
+import { useFlightsStore } from '../../../stores/entities/flights';
+import { useSettingsStore } from '../../../stores/settings';
 import { useProductionStore } from '../../../stores/entities/production';
 import {
   resetIdCounter,
   createTestSite,
+  createTestShip,
+  createTestFlight,
   createTestWorkforce,
   createWorkforce,
   createNeed,
@@ -35,6 +40,9 @@ beforeEach(() => {
   useStorageStore.getState().clear();
   useWorkforceStore.getState().clear();
   useProductionStore.getState().clear();
+  useShipsStore.getState().clear();
+  useFlightsStore.getState().clear();
+  useSettingsStore.setState({ excludeInboundSiteIds: [] });
 });
 
 describe('resupply bill (computeResupplyBill)', () => {
@@ -92,6 +100,29 @@ describe('resupply bill (computeResupplyBill)', () => {
     seedSite();
     const bill = computeResupplyBill({ type: 'Resupply', useBaseInv: false }, 'MONTEM', 10);
     expect(bill?.DW).toBe(41); // ceil(40 − 0 + 1)
+  });
+
+  it('subtracts cargo flying to the base, unless the base excludes it', () => {
+    seedSite();
+    const cargo = createStorageWithItems('ship-1', [{ ticker: 'H2O', amount: 60 }], 'SHIP_STORE');
+    useStorageStore.getState().setOne(cargo);
+    useShipsStore
+      .getState()
+      .setAll([createTestShip({ id: 'ship-1', idShipStore: cargo.id, flightId: 'flight-1' })]);
+    const bill = (data = {}) => computeResupplyBill({ type: 'Resupply', ...data }, 'MONTEM', 10);
+    const site = useSitesStore.getState().getById(SITE)!;
+
+    // Loaded but not flying: nothing is on its way yet.
+    expect(bill()).toEqual({ DW: 36, H2O: 101 });
+
+    useFlightsStore
+      .getState()
+      .setAll([createTestFlight({ id: 'flight-1', shipId: 'ship-1', destination: site.address })]);
+    expect(bill()).toEqual({ DW: 36, H2O: 41 });
+    expect(bill({ useBaseInv: false })).toEqual({ DW: 41, H2O: 101 });
+
+    useSettingsStore.setState({ excludeInboundSiteIds: [SITE] });
+    expect(bill()).toEqual({ DW: 36, H2O: 101 });
   });
 
   it('returns undefined when the site or its workforce data is missing', () => {

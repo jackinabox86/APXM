@@ -18,6 +18,7 @@ interface ActionRunnerOptions {
   onEnd: () => void;
   onStatusChanged: (status: string, keepReady?: boolean) => void;
   onActReady: () => void;
+  autoConfirm?: boolean;
 }
 
 export class ActionRunner {

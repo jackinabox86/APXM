@@ -3,7 +3,6 @@ import { useSettingsStore } from '../stores/settings';
 import {
   useSiteSourceStore,
   deriveBurnEntries,
-  deriveWeakestSource,
   deriveOldestUpdate,
 } from '../stores/site-data-sources';
 
@@ -36,14 +35,13 @@ export function useDataStatus(): DataStatus {
 
   const siteEntries = deriveBurnEntries(siteSources);
   const oldestUpdate = deriveOldestUpdate(siteEntries);
-  const weakestSource = deriveWeakestSource(siteEntries);
 
   // Session staleness (#7): the connection is nominally open but message flow
   // has stopped past the silence threshold. Reads as "stale, refresh
   // suggested" — the cached presentation, not an error — because on phones
   // this fires routinely (backgrounded tab) and must not feel alarming.
   if (connected && sessionStale) {
-    return { tone: 'stale', label: 'Stale', since: lastMessageTimestamp };
+    return { tone: 'stale', label: 'Stale', since: oldestUpdate ?? lastMessageTimestamp };
   }
   // Live: the game connection is up and a message arrived in the last minute
   if (connected && lastMessageTimestamp && Date.now() - lastMessageTimestamp < 60000) {
@@ -53,8 +51,8 @@ export function useDataStatus(): DataStatus {
   if (fioLastFetch) {
     return { tone: 'fio', label: 'FIO', since: fioLastFetch };
   }
-  // Cached data rehydrated from a previous session
-  if (weakestSource === 'cache' && oldestUpdate !== null) {
+  // Data from a previous session, or from this one before messages stopped
+  if (oldestUpdate !== null) {
     return { tone: 'cached', label: 'Cached', since: oldestUpdate };
   }
   return { tone: 'connecting', label: 'Connecting', since: null };

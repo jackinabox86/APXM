@@ -44,9 +44,10 @@ This is the owner's real company. These change it, so stop before them and ask t
 
 - **EXECUTE**, then **ACT**, on BURNACT and REPAIRACT: buys and transfers. **PREVIEW** is safe; it
   only lists the steps.
-- **↻** in the header and on base rows: each tap adds a card to the owner's Buffer stack and leaves
-  it there.
 - In the game itself: anything that creates, sends, buys, sells, transfers or deletes.
+
+The owner allows **↻** in the header and on base rows. Each tap adds a card to the
+owner's Buffer stack and leaves it there, so tap only what the test needs.
 
 ## What emulation does not show
 

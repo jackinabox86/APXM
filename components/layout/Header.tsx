@@ -96,8 +96,8 @@ function SettingsCog() {
 }
 
 /**
- * How many bases have been refreshed this session, over the connection state.
- * Tapping anywhere on it refreshes the next base that has not been.
+ * How many bases have been refreshed this session, over the age of the data,
+ * then a big button that refreshes the next base that has not been.
  */
 function RefreshNextBase() {
   const sites = useSitesStore((s) => s.entities);
@@ -113,31 +113,44 @@ function RefreshNextBase() {
   const disabled = !nextId || actionInFlight;
 
   return (
-    <button
-      type="button"
-      disabled={disabled}
-      onClick={() =>
-        nextId &&
-        executeBufferRefresh({ siteId: nextId, command: buildBufferCommand(nextId) })
-      }
-      aria-label="Refresh next base"
-      className="flex min-h-touch flex-col items-start justify-center gap-0.5 pr-4"
-    >
-      <span className="flex items-center gap-1.5 leading-none">
-        <span className={`text-xs ${done ? 'text-status-ok' : 'text-status-critical'}`}>
+    <>
+      <div className="flex flex-col items-start gap-1.5">
+        <span className={`text-xs leading-none ${done ? 'text-status-ok' : 'text-status-critical'}`}>
           {siteIds.length - remaining.length}/{siteIds.length}
         </span>
-        <span
+        <ConnectionStatusBadge />
+      </div>
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() =>
+          nextId &&
+          executeBufferRefresh({ siteId: nextId, command: buildBufferCommand(nextId) })
+        }
+        aria-label="Refresh next base"
+        className={`flex h-12 w-14 items-center justify-center ${
+          disabled ? 'text-apxm-text/30' : 'text-apxm-text active:text-prun-yellow'
+        }`}
+      >
+        {/* Lucide's "rotate-cw" icon, ISC License, copyright Lucide Contributors 2022. */}
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 24 24"
+          width="30"
+          height="30"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
           aria-hidden
-          className={`text-base leading-none ${refreshing ? 'animate-spin' : ''} ${
-            disabled ? 'text-apxm-text/30' : 'text-apxm-text/70'
-          }`}
+          className={refreshing ? 'animate-spin' : ''}
         >
-          ↻
-        </span>
-      </span>
-      <ConnectionStatusBadge />
-    </button>
+          <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+          <path d="M21 3v5h-5" />
+        </svg>
+      </button>
+    </>
   );
 }
 
@@ -172,7 +185,7 @@ export function Header() {
           onClick={() => setApexVisible(true)}
           className={`px-3 min-h-touch flex items-center ${btnSecondary}`}
         >
-          APEX
+          <span className="text-trim">APEX</span>
         </button>
       </div>
     </header>

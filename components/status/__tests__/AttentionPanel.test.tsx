@@ -11,7 +11,7 @@ import { createTestShip, createTestFlight, createStationAddress } from '../../..
 let container: HTMLDivElement;
 let root: Root;
 
-function offCxCount(): string | undefined {
+function landedCount(): string | undefined {
   return container.querySelector('[aria-label$="away from an exchange"] span')?.textContent ?? undefined;
 }
 
@@ -39,11 +39,12 @@ describe('AttentionPanel', () => {
     await act(async () => {
       root.render(<AttentionPanel />);
     });
-    expect(offCxCount()).toBe('2');
+    expect(landedCount()).toBe('2');
+    expect(container.textContent).toMatch(/2Landed/);
 
     await act(async () => {
       useFlightsStore.getState().setAll([createTestFlight({ shipId: 'ship-1' })]);
     });
-    expect(offCxCount()).toBe('1');
+    expect(landedCount()).toBe('1');
   });
 });

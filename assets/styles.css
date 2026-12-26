@@ -53,3 +53,11 @@ input[type='number'] {
   width: 100% !important;
   height: 100% !important;
 }
+
+/* Centres capitals and digits by their ink, not by the font's line box, which
+   sits high or low depending on the phone's font. Ignored where unsupported. */
+@layer utilities {
+  .text-trim {
+    text-box: trim-both cap alphabetic;
+  }
+}

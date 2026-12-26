@@ -84,7 +84,7 @@ function buildConfirmationOverlay(): Fixture {
   return { anchor, overlay, confirmBtn, confirmClicks: () => clicks };
 }
 
-function runMachine() {
+function runMachine(autoConfirm?: boolean) {
   const logs: { tag: LogTag; msg: LogContent }[] = [];
   let resolveEnd!: () => void;
   const done = new Promise<void>((r) => (resolveEnd = r));
@@ -95,6 +95,7 @@ function runMachine() {
     onEnd: () => resolveEnd(),
     onStatusChanged: () => {},
     onActReady: () => {},
+    autoConfirm,
   });
   machine.start();
   const errors = () => logs.filter((l) => l.tag === 'ERROR').map((l) => l.msg);
@@ -117,6 +118,14 @@ describe('waitActionFeedback confirmation gate', () => {
     useSettingsStore.getState().setAutoConfirm(true);
     const fixture = buildConfirmationOverlay();
     const { done, errors } = runMachine();
+    await done;
+    expect(fixture.confirmClicks()).toBe(1);
+    expect(errors()).toEqual([]);
+  });
+
+  it('a run that asks for it is confirmed even with the setting off', async () => {
+    const fixture = buildConfirmationOverlay();
+    const { done, errors } = runMachine(true);
     await done;
     expect(fixture.confirmClicks()).toBe(1);
     expect(errors()).toEqual([]);
