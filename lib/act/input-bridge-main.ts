@@ -14,6 +14,8 @@ export const INPUT_DONE_ATTR = 'data-apxm-input-done';
 type InputRequest =
   | { kind: 'type'; text: string }
   | { kind: 'key'; key: string }
+  /** Enter as the chat box needs it: with keypress and the legacy keyCode. */
+  | { kind: 'enter' }
   | { kind: 'click' }
   /** mousedown/up at a horizontal fraction of the element's rect — how a
    *  value is set on an rc-slider rail (arbitrary positions, not just the
@@ -73,6 +75,18 @@ export function installInputBridge(): void {
           el.dispatchEvent(
             new KeyboardEvent('keyup', { key: request.key, code: request.key, bubbles: true, cancelable: true })
           );
+        } else if (request.kind === 'enter') {
+          for (const type of ['keydown', 'keypress', 'keyup']) {
+            const enter = new KeyboardEvent(type, {
+              key: 'Enter',
+              code: 'Enter',
+              bubbles: true,
+              cancelable: true,
+            });
+            Object.defineProperty(enter, 'keyCode', { get: () => 13 });
+            Object.defineProperty(enter, 'which', { get: () => 13 });
+            el.dispatchEvent(enter);
+          }
         } else if (request.kind === 'click') {
           el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
           el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));

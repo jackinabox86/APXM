@@ -18,6 +18,7 @@ Overlays the APEX mobile interface with a touch-focused UI while the underlying 
 - **Move Cargo** — Load and unload docked ships, or move stock between a base and its warehouse. The space left updates as you pick.
 - **Fleet Overview** — Ship status, destinations, ETA countdowns, condition, cargo and fuel bars.
 - **Ship Actions** — Send a ship: pick a destination, check the route, time, fees and fuel, then go. One tap refuel when docked where you have fuel. NO SLIDERS >:|
+- **Agent Stages** — Tap LOAD AGENT on the fleet view to read the stages Refined PrUn's Dispatch posted. A ship's AGT button turns yellow when it lands at its stop: tap it to unload, load the base's output and go on to the next stop.
 - **Contract Monitoring** — Conditions, deadlines and locations for every contract.
 - **Contract Actions** — Accept, reject or fulfil contracts, and request termination directly from the contract sheet.
 - **Notifications** — A bell with your unread count opens all your alerts. Tap a ship, base or contract alert to go straight to it.

@@ -27,6 +27,8 @@
 ## BURNACT and REPAIRACT
 
 - `act/ActView.tsx` — The form, Preview / Execute, and the runner's buttons and log. Unmounting it cancels a run
+- `act/AgentView.tsx` — One XIT AGENT stage, opened from a ship's AGT button on the fleet view: unload, mark done, load the base's output, send on
+- `act/useActRun.ts`, `act/RunButtons.tsx` — The runner state and ACT / SKIP / CANCEL buttons both views share
 - `act/act-package.ts` — Turns the form into the buy-then-transfer package the engine in `lib/act/` runs
 
 ## Shared

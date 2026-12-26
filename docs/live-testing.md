@@ -42,8 +42,8 @@ to a number of days.
 
 This is the owner's real company. These change it, so stop before them and ask the owner:
 
-- **EXECUTE**, then **ACT**, on BURNACT and REPAIRACT: buys and transfers. **PREVIEW** is safe; it
-  only lists the steps.
+- **EXECUTE**, then **ACT**, on BURNACT, REPAIRACT and an agent stage (AGT), and **MARK DONE**:
+  buys, transfers and channel posts. **PREVIEW** is safe; it only lists the steps.
 - In the game itself: anything that creates, sends, buys, sells, transfers or deletes.
 
 The owner allows **↻** in the header and on base rows. Each tap adds a card to the

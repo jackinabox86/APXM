@@ -43,6 +43,7 @@ Every `PrunApi.Store` has a `type` field that distinguishes its purpose:
 - `company` — Player company info
 - `warehouses` — CX warehouse locations and inventory
 - `cache` — localStorage rehydration state
+- `agentChannel` (`stores/agent-channel.ts`) — Messages of the private `refined-agent` channel, where Refined PrUn posts agent stages; `lib/act/agent-sync.ts` decodes them. The game sends the history once per connection
 - `refreshState` — Buffer refresh mode (auto vs manual)
 - `siteSources` — Per-site data origin tracking (WebSocket vs FIO vs cache)
 

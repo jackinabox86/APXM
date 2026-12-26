@@ -20,7 +20,7 @@ function withArrivalClock(duration: string | undefined): string | undefined {
 interface SendShipViewProps {
   shipId: string;
   registration: string;
-  /** Planet natural id to pick on opening, as if the user had tapped it. */
+  /** Planet or station natural id to pick on opening, as if the user had tapped it. */
   sendTo?: string;
   onClose: () => void;
 }
@@ -228,7 +228,7 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
   useEffect(() => {
     if (prefilledRef.current || sendTo === undefined) return;
     prefilledRef.current = true;
-    const dest = destinations.find((d) => d.kind === 'base' && d.naturalId === sendTo);
+    const dest = destinations.find((d) => d.naturalId === sendTo);
     if (dest) void pickDestination(dest);
   });
 

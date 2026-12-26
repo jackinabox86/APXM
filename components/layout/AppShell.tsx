@@ -12,6 +12,7 @@ import { SettingsView } from '../views/SettingsView';
 import { AlertsView } from '../alerts';
 import { InventoriesView } from '../inventories';
 import { ActView } from '../act/ActView';
+import { AgentView } from '../act/AgentView';
 
 function ViewContent() {
   const activeTab = useGameState((s) => s.activeTab);
@@ -20,6 +21,9 @@ function ViewContent() {
 
   const actTarget = useGameState((s) => s.actTarget);
 
+  if (actTarget?.type === 'agent') {
+    return <AgentView key={actTarget.messageId} messageId={actTarget.messageId} />;
+  }
   if (actTarget) {
     return <ActView key={`${actTarget.type}-${actTarget.siteId}`} target={actTarget} />;
   }

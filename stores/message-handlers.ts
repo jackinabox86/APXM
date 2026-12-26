@@ -18,6 +18,7 @@ import {
   type WorkforceEntity,
 } from './entities';
 import { markBurnPart, useSiteSourceStore } from './site-data-sources';
+import { useAgentChannelStore } from './agent-channel';
 import { useCompanyStore } from './company';
 import { useUserStore } from './user';
 import { useWarehouseStore, type WarehouseLocation } from './warehouses';
@@ -117,6 +118,7 @@ export function initMessageHandlers(): void {
       useWarehouseStore.getState().clear();
       useExchangeStore.getState().clear();
       useCxobStore.getState().clear();
+      useAgentChannelStore.getState().onReconnect();
     }
     useConnectionStore.getState().incrementReconnectCount();
     useConnectionStore.getState().setConnected(true);
@@ -621,6 +623,43 @@ export function initMessageHandlers(): void {
       useUserStore.getState().setUser(contexts);
     } else {
       warn('USER_DATA: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
+    }
+  });
+
+  // ============================================================================
+  // Agent channel (stages Refined PrUn posted). Message lists carry only an
+  // opaque channel id, so the membership messages say which list is ours.
+  // ============================================================================
+
+  typeHandlers.set('CHANNEL_CHANNEL_LIST', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as { channels?: PrunApi.ChannelMembership[] };
+    if (!Array.isArray(payload?.channels)) {
+      warn('CHANNEL_CHANNEL_LIST: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
+      return;
+    }
+    for (const channel of payload.channels) {
+      if (channel) useAgentChannelStore.getState().setMembership(channel);
+    }
+  });
+
+  typeHandlers.set('CHANNEL_CLIENT_MEMBERSHIP', (msg: ProcessedMessage) => {
+    const membership = extractPayload(msg) as PrunApi.ChannelMembership;
+    if (typeof membership?.identifier === 'string') {
+      useAgentChannelStore.getState().setMembership(membership);
+    }
+  });
+
+  typeHandlers.set('CHANNEL_MESSAGE_LIST', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as {
+      channelId?: string;
+      messages?: PrunApi.ChannelMessage[];
+    };
+    if (typeof payload?.channelId === 'string' && Array.isArray(payload.messages)) {
+      useAgentChannelStore.getState().setHistory(payload.channelId, payload.messages);
+    } else {
+      warn('CHANNEL_MESSAGE_LIST: unexpected payload structure', payload);
       useConnectionStore.getState().incrementDiscarded();
     }
   });
