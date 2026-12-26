@@ -14,6 +14,8 @@ import { useHoldContents } from './useHoldContents';
 
 interface ShipDetailViewProps {
   shipId: string;
+  /** Open straight on the flight page for this planet (natural id). */
+  sendTo?: string;
 }
 
 type RunningAction = 'unload' | FuelTank | null;
@@ -28,14 +30,15 @@ const actionBtn = `${btnSecondary} w-full min-h-touch px-4 py-2 disabled:opacity
  * transfer-class actions (no APEX confirmation), while send-ship completes
  * APEX's confirmation overlay as part of the driven flow.
  */
-export function ShipDetailView({ shipId }: ShipDetailViewProps) {
+export function ShipDetailView({ shipId, sendTo: initialSendTo }: ShipDetailViewProps) {
   const ship = useShipDetail(shipId);
   const stlPlan = useRefuelPlan(shipId, 'stl');
   const ftlPlan = useRefuelPlan(shipId, 'ftl');
   const loadable = useLoadableMaterials(shipId);
   const holdContents = useHoldContents(shipId);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [sendOpen, setSendOpen] = useState(false);
+  const [sendTo, setSendTo] = useState(initialSendTo);
+  const [sendOpen, setSendOpen] = useState(initialSendTo !== undefined);
   const [running, setRunning] = useState<RunningAction>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // APEX said no (ship state the WS data doesn't expose). Session-scoped on
@@ -72,7 +75,11 @@ export function ShipDetailView({ shipId }: ShipDetailViewProps) {
       <SendShipView
         shipId={shipId}
         registration={ship.registration}
-        onClose={() => setSendOpen(false)}
+        sendTo={sendTo}
+        onClose={() => {
+          setSendOpen(false);
+          setSendTo(undefined);
+        }}
       />
     );
   }

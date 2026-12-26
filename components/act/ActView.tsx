@@ -12,6 +12,7 @@ import { deriveBurnEntry, useSiteSourceStore } from '../../stores/site-data-sour
 import { useMaterialsStore } from '../../stores/reference';
 import { useGameState, type ActTarget } from '../../stores/gameState';
 import { useSettingsStore } from '../../stores/settings';
+import { extractPlanetNaturalId } from '../../lib/address';
 import { useSiteStaleness } from '../../hooks/useSiteStaleness';
 import { CX_STATION_NATURAL_IDS, exchangesStore } from '../../lib/act/_compat';
 import { serializeStorage, atSameLocation } from '../../lib/act/actions/utils';
@@ -69,6 +70,7 @@ function useMissingData({ type, siteId }: ActTarget): string | null {
 export function ActView({ target }: { target: ActTarget }) {
   const { type, siteId, siteName } = target;
   const setActTarget = useGameState((s) => s.setActTarget);
+  const setDetailView = useGameState((s) => s.setDetailView);
   const actionInFlight = useGameState((s) => s.actionInFlight);
   const settings = useSettingsStore.getState();
   const { text: dataAge } = useSiteStaleness(siteId);
@@ -87,6 +89,9 @@ export function ActView({ target }: { target: ActTarget }) {
   const [isPreparing, setIsPreparing] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [isActReady, setIsActReady] = useState(false);
+  // The ship the running package loads, and the one a finished package loaded.
+  const loading = useRef<string | null>(null);
+  const [loadedShipId, setLoadedShipId] = useState<string | null>(null);
 
   const [runner] = useState(() => {
     let nextId = 0;
@@ -100,6 +105,7 @@ export function ActView({ target }: { target: ActTarget }) {
         setIsRunning(false);
         setIsActReady(false);
       },
+      onComplete: () => setLoadedShipId(loading.current),
       onStatusChanged: setStatus,
       onActReady: () => setIsActReady(true),
       autoConfirm: true,
@@ -138,6 +144,17 @@ export function ActView({ target }: { target: ActTarget }) {
     ? chosenDestination
     : '';
 
+  const loadedShip = useShipsStore((s) =>
+    loadedShipId === null ? undefined : s.entities.get(loadedShipId)
+  );
+  const planetId = useSitesStore((s) => {
+    const site = s.entities.get(siteId);
+    return site ? extractPlanetNaturalId(site.address) : null;
+  });
+  // Gone once the ship leaves.
+  const shipToSend =
+    loadedShip && !loadedShip.flightId && planetId !== null && !isRunning ? loadedShip : null;
+
   const form = {
     days: parseFloat(days),
     age: parseFloat(age),
@@ -155,6 +172,9 @@ export function ActView({ target }: { target: ActTarget }) {
     setEntries([]);
     setStatus('');
     setIsPreparing(true);
+    setLoadedShipId(null);
+    const target = destinations.find((o) => o.value === destination)?.store;
+    loading.current = target?.type === 'SHIP_STORE' ? target.addressableId : null;
     const { pkg, config } = buildActPackage(type, siteName, form);
     try {
       if (!left.current) await runner[mode](pkg, config);
@@ -252,6 +272,23 @@ export function ActView({ target }: { target: ActTarget }) {
 
       {missingData && <p className="text-xs text-status-warning">{missingData}</p>}
 
+      {shipToSend && (
+        <button
+          onClick={() =>
+            setDetailView({
+              type: 'ship',
+              shipId: shipToSend.id,
+              shipName: shipToSend.name || shipToSend.registration,
+              sendTo: planetId ?? undefined,
+            })
+          }
+          disabled={busy || actionInFlight}
+          className={`${PRIMARY} w-full truncate`}
+        >
+          SEND {shipToSend.name || shipToSend.registration} to {siteName}
+        </button>
+      )}
+
       <div className="flex gap-2">
         {isRunning ? (
           <>
@@ -284,7 +321,7 @@ export function ActView({ target }: { target: ActTarget }) {
             <button onClick={() => run('preview')} disabled={!canRun} className={SECONDARY}>
               PREVIEW
             </button>
-            <button onClick={() => run('execute')} disabled={!canRun} className={PRIMARY}>
+            <button onClick={() => run('execute')} disabled={!canRun} className={shipToSend ? SECONDARY : PRIMARY}>
               EXECUTE
             </button>
           </>

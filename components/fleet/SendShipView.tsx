@@ -20,6 +20,8 @@ function withArrivalClock(duration: string | undefined): string | undefined {
 interface SendShipViewProps {
   shipId: string;
   registration: string;
+  /** Planet natural id to pick on opening, as if the user had tapped it. */
+  sendTo?: string;
   onClose: () => void;
 }
 
@@ -166,7 +168,7 @@ function usageChips(
  * closes the session (an armed SFC form must never outlive this view — the
  * disarm rule).
  */
-export function SendShipView({ shipId, registration, onClose }: SendShipViewProps) {
+export function SendShipView({ shipId, registration, sendTo, onClose }: SendShipViewProps) {
   const destinations = useOwnDestinations(shipId);
   const sessionRef = useRef<SendSession | null>(null);
   const mountedRef = useRef(true);
@@ -219,6 +221,16 @@ export function SendShipView({ shipId, registration, onClose }: SendShipViewProp
     setSnapshot(opened.session.readSnapshot());
     setPhase('review');
   };
+
+  // Only fills in the form: the user still reviews the route and taps SEND.
+  // A base that isn't listed (the ship is already there) leaves the list up.
+  const prefilledRef = useRef(false);
+  useEffect(() => {
+    if (prefilledRef.current || sendTo === undefined) return;
+    prefilledRef.current = true;
+    const dest = destinations.find((d) => d.kind === 'base' && d.naturalId === sendTo);
+    if (dest) void pickDestination(dest);
+  });
 
   const drive = async (action: () => Promise<{ ok: boolean; error?: string }>) => {
     const session = sessionRef.current;

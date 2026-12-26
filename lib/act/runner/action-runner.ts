@@ -16,6 +16,7 @@ interface ActionRunnerOptions {
   onBufferSplit: () => void;
   onStart: () => void;
   onEnd: () => void;
+  onComplete?: () => void;
   onStatusChanged: (status: string, keepReady?: boolean) => void;
   onActReady: () => void;
   autoConfirm?: boolean;

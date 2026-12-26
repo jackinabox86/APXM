@@ -31,10 +31,13 @@ function AttentionTile({ count, label, description, tier, onClick }: AttentionTi
     <button
       onClick={onClick}
       aria-label={`${count} ${description}`}
-      className={`flex-1 flex h-8 items-center justify-center gap-1.5 whitespace-nowrap border ${tierClasses[resolved]} ${btnPress}`}
+      className={`flex-1 flex h-8 items-center justify-center whitespace-nowrap border ${tierClasses[resolved]} ${btnPress}`}
     >
-      <span className="text-trim text-sm font-semibold leading-none">{count}</span>
-      <span className="text-trim text-[10px] uppercase leading-none tracking-wide">{label}</span>
+      {/* Number and label stand on one baseline; the pair is centred by its ink. */}
+      <span className="flex items-baseline gap-1.5">
+        <span className="text-trim block text-xs font-semibold leading-none">{count}</span>
+        <span className="text-trim block text-[10px] uppercase leading-none tracking-wide">{label}</span>
+      </span>
     </button>
   );
 }

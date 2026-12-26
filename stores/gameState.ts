@@ -33,7 +33,8 @@ export type InventoryFilter = InventoryType | 'all';
 export type SiteDetailType = 'production' | 'burn' | 'repair';
 export type DetailView =
   | { type: SiteDetailType; siteId: string; siteName: string }
-  | { type: 'ship'; shipId: string; shipName: string }
+  /** sendTo: planet natural id to open the flight page for, already filled in. */
+  | { type: 'ship'; shipId: string; shipName: string; sendTo?: string }
   | { type: 'inventory'; storeId: string; storeName: string; storeType: InventoryType }
   | { type: 'contract'; contractId: string; contractName: string };
 

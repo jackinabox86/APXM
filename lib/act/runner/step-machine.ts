@@ -23,6 +23,8 @@ interface StepMachineOptions {
   onBufferSplit: () => void;
   onStart: () => void;
   onEnd: () => void;
+  /** Every step was done or skipped: not on failure or cancel. Before onEnd. */
+  onComplete?: () => void;
   onStatusChanged: (status: string, keepReady?: boolean) => void;
   onActReady: () => void;
   /** Click APEX's confirmation for the user whatever settings.autoConfirm says.
@@ -121,6 +123,7 @@ export class StepMachine {
     const token = ++this.generation;
     if (this.steps.length === 0) {
       this.log.success('Action Package execution completed');
+      this.options.onComplete?.();
       this.stop();
       return;
     }

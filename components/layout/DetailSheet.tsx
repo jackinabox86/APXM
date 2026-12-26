@@ -162,7 +162,9 @@ export function DetailSheet() {
           )}
           {detailView.type === 'burn' && <BurnDetailView siteId={detailView.siteId} />}
           {detailView.type === 'repair' && <RepairDetailView siteId={detailView.siteId} />}
-          {detailView.type === 'ship' && <ShipDetailView shipId={detailView.shipId} />}
+          {detailView.type === 'ship' && (
+            <ShipDetailView shipId={detailView.shipId} sendTo={detailView.sendTo} />
+          )}
           {detailView.type === 'inventory' && <InventoryDetailView storeId={detailView.storeId} />}
           {detailView.type === 'contract' && <ContractDetailView contractId={detailView.contractId} />}
         </div>

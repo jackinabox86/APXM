@@ -12,7 +12,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 function landedCount(): string | undefined {
-  return container.querySelector('[aria-label$="away from an exchange"] span')?.textContent ?? undefined;
+  return container.querySelector('[aria-label$="away from an exchange"] span span')?.textContent ?? undefined;
 }
 
 beforeEach(() => {

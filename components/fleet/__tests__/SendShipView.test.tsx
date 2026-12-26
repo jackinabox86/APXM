@@ -4,9 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { SendShipView, usageChipLabels, stlConsumptionPct, fuelChipSpecs } from '../SendShipView';
 import { useShipsStore, useSitesStore } from '../../../stores/entities';
 import { createTestShip, createTestSite, createAddress } from '../../../__tests__/fixtures/factories';
+import { extractPlanetNaturalId } from '../../../lib/address';
 import { openSendSession, type SfcSnapshot } from '../../../lib/act/sfc-driver';
 
 const closeSpy = vi.fn(async () => {});
+const commitSpy = vi.fn(async () => ({ ok: true }));
 let snapshot: SfcSnapshot;
 
 vi.mock('../../../lib/act/sfc-driver', () => ({
@@ -15,7 +17,7 @@ vi.mock('../../../lib/act/sfc-driver', () => ({
     session: {
       setDestination: vi.fn(async () => ({ ok: true })),
       readSnapshot: () => snapshot,
-      commitStart: vi.fn(async () => ({ ok: true })),
+      commitStart: () => commitSpy(),
       close: closeSpy,
     },
   })),
@@ -113,6 +115,33 @@ describe('SendShipView', () => {
     );
     expect(send?.disabled).toBe(true);
     expect(container.innerHTML).toContain('insufficient fuel');
+  });
+
+  it('opens on a prefilled base without starting the flight, and only once', async () => {
+    const naturalId = extractPlanetNaturalId(useSitesStore.getState().getAll()[0].address)!;
+    vi.mocked(openSendSession).mockClear();
+    await act(async () => {
+      root.render(
+        <SendShipView shipId="ship-1" registration="AVI-063I6" sendTo={naturalId} onClose={() => {}} />
+      );
+    });
+    expect(container.innerHTML).toContain('1 day 2h');
+    expect(commitSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      useShipsStore.getState().setAll([...useShipsStore.getState().getAll()]);
+    });
+    expect(openSendSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the list when the prefilled base is not a destination', async () => {
+    vi.mocked(openSendSession).mockClear();
+    await act(async () => {
+      root.render(
+        <SendShipView shipId="ship-1" registration="AVI-063I6" sendTo="XX-000x" onClose={() => {}} />
+      );
+    });
+    expect(openSendSession).not.toHaveBeenCalled();
+    expect(container.innerHTML).toContain('Benten Station (Benten)');
   });
 
   it('cancel closes the session (the disarm rule)', async () => {

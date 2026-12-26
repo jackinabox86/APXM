@@ -129,18 +129,18 @@ function RefreshNextBase() {
         }
         aria-label="Refresh next base"
         className={`flex h-12 w-14 items-center justify-center ${
-          disabled ? 'text-apxm-text/30' : 'text-apxm-text active:text-prun-yellow'
+          disabled ? 'text-apxm-text/30' : 'text-apxm-muted active:text-prun-yellow'
         }`}
       >
         {/* Lucide's "rotate-cw" icon, ISC License, copyright Lucide Contributors 2022. */}
         <svg
           xmlns="http://www.w3.org/2000/svg"
           viewBox="0 0 24 24"
-          width="30"
-          height="30"
+          width="24"
+          height="24"
           fill="none"
           stroke="currentColor"
-          strokeWidth="2.5"
+          strokeWidth="2"
           strokeLinecap="round"
           strokeLinejoin="round"
           aria-hidden

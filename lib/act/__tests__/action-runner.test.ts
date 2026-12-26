@@ -99,7 +99,9 @@ function makeRunner() {
   const lines: { tag: LogTag; msg: LogContent }[] = [];
   let resolveEnd!: () => void;
   const ended = new Promise<void>((r) => (resolveEnd = r));
+  const onComplete = vi.fn();
   const runner = new ActionRunner({
+    onComplete,
     log: new Logger((tag, msg) => lines.push({ tag, msg })),
     onBufferSplit: () => {},
     onStart: () => {},
@@ -107,7 +109,7 @@ function makeRunner() {
     onStatusChanged: () => {},
     onActReady: () => {},
   });
-  return { runner, lines, ended };
+  return { runner, lines, ended, onComplete };
 }
 
 beforeEach(() => {
@@ -186,5 +188,28 @@ describe('ActionRunner shared action lock (#95)', () => {
     finishClose();
     await flush();
     expect(isActionInFlight()).toBe(false);
+  });
+});
+
+describe('onComplete', () => {
+  it('fires for a finished run only, not a failed or cancelled one', async () => {
+    const ok = makeRunner();
+    await ok.runner.execute(OK_PKG, EMPTY_CONFIG);
+    await ok.ended;
+    expect(ok.onComplete).toHaveBeenCalledTimes(1);
+    await flush();
+
+    const failed = makeRunner();
+    await failed.runner.execute(FAIL_PKG, EMPTY_CONFIG);
+    await failed.ended;
+    await flush();
+    expect(failed.onComplete).not.toHaveBeenCalled();
+
+    const cancelled = makeRunner();
+    await cancelled.runner.execute(SLOW_PKG, EMPTY_CONFIG);
+    cancelled.runner.cancel();
+    releaseSlowStep();
+    await flush();
+    expect(cancelled.onComplete).not.toHaveBeenCalled();
   });
 });
