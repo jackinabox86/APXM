@@ -15,11 +15,11 @@ interface Props {
 
 const TAG_STYLES: Record<NonNullable<LogTag>, string> = {
   INFO:    'text-apxm-muted',
-  ACTION:  'text-blue-400',
-  SUCCESS: 'text-green-400',
-  ERROR:   'text-red-400',
+  ACTION:  'text-status-info',
+  SUCCESS: 'text-status-ok',
+  ERROR:   'text-status-critical',
   SKIP:    'text-prun-yellow',
-  WARNING: 'text-orange-400',
+  WARNING: 'text-status-warning',
   CANCEL:  'text-apxm-muted',
 };
 

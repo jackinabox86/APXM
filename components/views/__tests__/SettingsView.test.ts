@@ -1,11 +1,84 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { validateThresholds } from '../SettingsView';
-import { useSettingsStore, DEFAULT_THRESHOLDS } from '../../../stores/settings';
+import { validateThresholds, validateRepairThresholds, groupCards } from '../SettingsView';
+import {
+  useSettingsStore,
+  DEFAULT_THRESHOLDS,
+  DEFAULT_REPAIR_THRESHOLDS,
+} from '../../../stores/settings';
+
+describe('SettingsView repair threshold validation', () => {
+  describe('validateRepairThresholds', () => {
+    it('rejects an empty field (parsed as NaN)', () => {
+      expect(validateRepairThresholds(parseFloat(''), 10)).not.toBeNull();
+      expect(validateRepairThresholds(60, parseFloat(''))).not.toBeNull();
+    });
+
+    it('returns null for valid values', () => {
+      expect(validateRepairThresholds(60, 10)).toBeNull();
+    });
+
+    it('rejects offset >= threshold', () => {
+      expect(validateRepairThresholds(60, 60)).toBe('Offset must be less than the threshold');
+      expect(validateRepairThresholds(60, 70)).toBe('Offset must be less than the threshold');
+    });
+
+    it('rejects zero and negative values', () => {
+      expect(validateRepairThresholds(0, 10)).toBe('All values must be greater than 0');
+      expect(validateRepairThresholds(60, 0)).toBe('All values must be greater than 0');
+      expect(validateRepairThresholds(-60, -10)).toBe('All values must be greater than 0');
+    });
+  });
+
+  describe('store integration', () => {
+    beforeEach(() => {
+      useSettingsStore.getState().reset();
+    });
+
+    it('defaults are 60/10 (rPrun-XIT-REP values proven on jackinabox86 fork)', () => {
+      // Assert the literals, not just equality with the constant — the store
+      // initializes FROM that constant, so toEqual alone is circular.
+      const { repairThresholds } = useSettingsStore.getState();
+      expect(repairThresholds.threshold).toBe(60);
+      expect(repairThresholds.offset).toBe(10);
+      expect(repairThresholds).toEqual(DEFAULT_REPAIR_THRESHOLDS);
+    });
+
+    it('setRepairThresholds persists partial updates', () => {
+      useSettingsStore.getState().setRepairThresholds({ offset: 14 });
+      const { repairThresholds } = useSettingsStore.getState();
+      expect(repairThresholds.offset).toBe(14);
+      expect(repairThresholds.threshold).toBe(60);
+    });
+  });
+});
+
+describe('preferred currency setting (#63)', () => {
+  beforeEach(() => {
+    useSettingsStore.getState().reset();
+  });
+
+  it('defaults to null (faction-derived headline currency)', () => {
+    expect(useSettingsStore.getState().preferredCurrency).toBeNull();
+  });
+
+  it('setPreferredCurrency round-trips a code and back to Auto', () => {
+    useSettingsStore.getState().setPreferredCurrency('NCC');
+    expect(useSettingsStore.getState().preferredCurrency).toBe('NCC');
+    useSettingsStore.getState().setPreferredCurrency(null);
+    expect(useSettingsStore.getState().preferredCurrency).toBeNull();
+  });
+});
 
 describe('SettingsView burn threshold validation', () => {
   describe('validateThresholds', () => {
     it('returns null for valid thresholds', () => {
       expect(validateThresholds(3, 5, 30)).toBeNull();
+    });
+
+    it('rejects an empty field (parsed as NaN) instead of saving a broken order', () => {
+      expect(validateThresholds(3, 5, parseFloat(''))).not.toBeNull();
+      expect(validateThresholds(3, parseFloat(''), 30)).not.toBeNull();
+      expect(validateThresholds(parseFloat(''), 5, 30)).not.toBeNull();
     });
 
     it('rejects critical >= warning', () => {
@@ -62,5 +135,24 @@ describe('SettingsView burn threshold validation', () => {
       useSettingsStore.getState().reset();
       expect(useSettingsStore.getState().burnThresholds).toEqual(DEFAULT_THRESHOLDS);
     });
+  });
+});
+
+describe('groupCards', () => {
+  it('groups by command prefix, largest first, ties alphabetical', () => {
+    expect(
+      groupCards([
+        { command: 'CONT 1', title: '' },
+        { command: 'cont 2', title: '' },
+        { command: 'INV a', title: '' },
+        { command: 'FLT', title: '' },
+        { command: '', title: '' },
+      ])
+    ).toEqual([
+      { prefix: 'CONT', count: 2 },
+      { prefix: '(blank)', count: 1 },
+      { prefix: 'FLT', count: 1 },
+      { prefix: 'INV', count: 1 },
+    ]);
   });
 });

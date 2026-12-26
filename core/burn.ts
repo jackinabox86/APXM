@@ -13,7 +13,7 @@ import { getWorkforceBySiteId } from '../stores/entities/workforce';
 import { getStorageByAddressableId, useStorageStore } from '../stores/entities/storage';
 import { useSitesStore } from '../stores/entities/sites';
 import { useShipsStore } from '../stores/entities/ships';
-import { getFlightByShipId } from '../stores/entities/flights';
+import { useFlightsStore } from '../stores/entities/flights';
 import { getEntityDisplayName, extractPlanetNaturalId } from '../lib/address';
 
 // ============================================================================
@@ -23,36 +23,17 @@ import { getEntityDisplayName, extractPlanetNaturalId } from '../lib/address';
 export type BurnType = 'input' | 'output' | 'workforce';
 export type Urgency = 'critical' | 'warning' | 'ok' | 'surplus';
 
-/**
- * Classifies overall burn status from an array of BurnRates.
- * Filters to consuming types (workforce + input), finds lowest days remaining,
- * and returns status + days.
- */
-export function classifyBurnStatus(
-  burns: ReadonlyArray<{ type: BurnType; daysRemaining: number }>,
-  thresholds: BurnThresholds,
-): { burnStatus: 'critical' | 'warning' | 'ok' | 'unknown'; lowestBurnDays: number | null } {
-  const consuming = burns.filter((b) => b.type === 'workforce' || b.type === 'input');
-  if (consuming.length === 0) return { burnStatus: 'unknown', lowestBurnDays: null };
-
-  const lowest = Math.min(...consuming.map((b) => b.daysRemaining));
-  const lowestBurnDays = lowest === Infinity ? null : lowest;
-
-  if (lowestBurnDays === null) return { burnStatus: 'ok', lowestBurnDays: null };
-  if (lowestBurnDays <= thresholds.critical) return { burnStatus: 'critical', lowestBurnDays };
-  if (lowestBurnDays <= thresholds.warning) return { burnStatus: 'warning', lowestBurnDays };
-  return { burnStatus: 'ok', lowestBurnDays };
-}
-
 export interface BurnRate {
   materialTicker: string;
-  materialName?: string;
   dailyAmount: number; // negative = consuming, positive = producing
   type: BurnType;
   productionInput: number; // daily consumed by production (>= 0)
   productionOutput: number; // daily produced (>= 0)
   workforceConsumption: number; // daily consumed by workforce (>= 0)
+  /** Store amount plus workforce remaining allocation plus inbound ship cargo — see calculateSiteBurn. */
   inventoryAmount: number;
+  /** Units of inventoryAmount that are still on ships flying to this base (>= 0). */
+  inboundAmount: number;
   daysRemaining: number; // Infinity if not consuming
   need: number; // amount to buy to reach green threshold
   urgency: Urgency;
@@ -63,6 +44,8 @@ export interface SiteBurnSummary {
   siteName: string;
   burns: BurnRate[];
   mostUrgent: BurnRate | null;
+  /** Any ship is flying to this base's planet — true even when the base excludes inbound, so the UI can still offer the toggle. */
+  hasInboundShips: boolean;
   lastCalculated: number;
 }
 
@@ -73,12 +56,12 @@ export interface SiteBurnSummary {
 interface ProductionRateEntry {
   input: number;
   output: number;
-  name?: string;
 }
 
 interface WorkforceRateEntry {
   consumption: number;
-  name?: string;
+  /** Sum of the needs' remainingAllocation — stock drawn but not yet consumed. */
+  allocation: number;
 }
 
 // ============================================================================
@@ -86,6 +69,14 @@ interface WorkforceRateEntry {
 // ============================================================================
 
 const MS_PER_DAY = 86400000;
+
+/**
+ * Net rates below this (units/day) are floating-point noise from balanced
+ * production chains — treat as effectively zero consumption. Shared by the
+ * site and empire paths so a chain that nets out per-site also nets out
+ * when aggregated across sites.
+ */
+export const NET_RATE_EPSILON = 0.001;
 
 /**
  * Returns the orders that represent the ongoing production plan for rate calculation.
@@ -134,7 +125,6 @@ export function calculateProductionRates(
 
         const existing = rates.get(ticker) ?? { input: 0, output: 0 };
         existing.input += dailyRate;
-        existing.name = existing.name ?? input.material.name;
         rates.set(ticker, existing);
       }
 
@@ -145,7 +135,6 @@ export function calculateProductionRates(
 
         const existing = rates.get(ticker) ?? { input: 0, output: 0 };
         existing.output += dailyRate;
-        existing.name = existing.name ?? output.material.name;
         rates.set(ticker, existing);
       }
     }
@@ -164,16 +153,21 @@ export function calculateWorkforceConsumption(
   const rates = new Map<string, WorkforceRateEntry>();
 
   for (const workforce of workforces) {
-    if (workforce.population <= 1) continue;
-    if (workforce.capacity === 0) continue;
+    // DOMAIN RULES (source: rPrun core/burn.ts):
+    // a tier with population <= 1 is reported by the game but doesn't consume (known game bug);
+    // capacity 0 means homeless pops after housing was demolished, which don't consume either.
+    if (workforce.population <= 1 || workforce.capacity === 0) continue;
+
     for (const need of workforce.needs) {
       const ticker = need.material.ticker;
       // unitsPerInterval is already the daily rate
       const dailyRate = need.unitsPerInterval;
 
-      const existing = rates.get(ticker) ?? { consumption: 0 };
+      const existing = rates.get(ticker) ?? { consumption: 0, allocation: 0 };
       existing.consumption += dailyRate;
-      existing.name = existing.name ?? need.material.name;
+      // Nullish guard: workforce entities cached by a build that predates
+      // the field, or FIO-sourced ones, carry no allocation.
+      existing.allocation += need.remainingAllocation ?? 0;
       rates.set(ticker, existing);
     }
   }
@@ -208,25 +202,36 @@ export function getInventoryFromStores(
 }
 
 /**
- * Returns the combined cargo contents of all ships currently en route to the
- * given site's planet. Ships that are docked or flying to a different planet
- * are excluded. Matched by planet naturalId so address entity IDs don't matter.
+ * The player's ships whose current flight is heading to the given planet.
+ * `now` guards a stale store: a flight whose arrival has passed is no longer
+ * inbound, whatever the ship still says.
  */
-export function getInTransitShipCargo(siteAddress: PrunApi.Address): Map<string, number> {
+export function getInboundShips(planetNaturalId: string | null, now: number): PrunApi.Ship[] {
+  if (planetNaturalId === null) return [];
+  return useShipsStore.getState().getAll().filter((ship) => {
+    const flight = ship.flightId && useFlightsStore.getState().getById(ship.flightId);
+    return (
+      flight &&
+      flight.arrival.timestamp > now &&
+      extractPlanetNaturalId(flight.destination) === planetNaturalId
+    );
+  });
+}
+
+/**
+ * Cargo on ships inbound to the given planet, summed by ticker. A freighter
+ * already en route is supply the base will have (matches rPrun's BURN).
+ */
+export function getInboundCargo(
+  planetNaturalId: string | null,
+  now: number
+): { cargo: Map<string, number>; hasShips: boolean } {
   const cargo = new Map<string, number>();
-  const sitePlanetId = extractPlanetNaturalId(siteAddress);
-  if (!sitePlanetId) return cargo;
+  const ships = getInboundShips(planetNaturalId, now);
 
-  for (const ship of useShipsStore.getState().getAll()) {
-    if (!ship.flightId) continue;
-    const flight = getFlightByShipId(ship.id);
-    if (!flight) continue;
-    if (extractPlanetNaturalId(flight.destination) !== sitePlanetId) continue;
-
-    const shipStore = useStorageStore.getState().getById(ship.idShipStore);
-    if (!shipStore) continue;
-
-    for (const item of shipStore.items) {
+  for (const ship of ships) {
+    const store = useStorageStore.getState().getById(ship.idShipStore);
+    for (const item of store?.items ?? []) {
       if (item.quantity?.material?.ticker) {
         const ticker = item.quantity.material.ticker;
         cargo.set(ticker, (cargo.get(ticker) ?? 0) + item.quantity.amount);
@@ -234,7 +239,7 @@ export function getInTransitShipCargo(siteAddress: PrunApi.Address): Map<string,
     }
   }
 
-  return cargo;
+  return { cargo, hasShips: ships.length > 0 };
 }
 
 /**
@@ -316,6 +321,57 @@ export function findMostUrgent(burns: BurnRate[]): BurnRate | null {
   })[0];
 }
 
+/**
+ * Builds one BurnRate from daily rates and inventory. Shared by the per-site
+ * and empire paths so both classify days remaining, urgency, and need
+ * identically.
+ */
+function buildBurnRate(
+  ticker: string,
+  productionInput: number,
+  productionOutput: number,
+  workforceConsumption: number,
+  inventoryAmount: number,
+  inboundAmount: number,
+  thresholds: BurnThresholds
+): BurnRate {
+  // Net daily amount: positive = producing, negative = consuming. Noise from a
+  // balanced chain becomes exactly 0, so days, urgency and need all agree that
+  // the material is not being consumed.
+  const net = productionOutput - productionInput - workforceConsumption;
+  const dailyAmount = Math.abs(net) < NET_RATE_EPSILON ? 0 : net;
+
+  let daysRemaining: number;
+  if (dailyAmount >= 0) {
+    daysRemaining = Infinity;
+  } else {
+    daysRemaining =
+      inventoryAmount === 0 ? 0 : inventoryAmount / Math.abs(dailyAmount);
+  }
+
+  const type = classifyBurnType(
+    productionInput,
+    productionOutput,
+    workforceConsumption
+  );
+  const urgency = classifyUrgency(daysRemaining, dailyAmount, thresholds);
+  const need = calculateNeed(dailyAmount, inventoryAmount, thresholds.resupply);
+
+  return {
+    materialTicker: ticker,
+    dailyAmount,
+    type,
+    productionInput,
+    productionOutput,
+    workforceConsumption,
+    inventoryAmount,
+    inboundAmount,
+    daysRemaining,
+    need,
+    urgency,
+  };
+}
+
 // ============================================================================
 // Main Entry Points
 // ============================================================================
@@ -324,7 +380,8 @@ export function findMostUrgent(burns: BurnRate[]): BurnRate | null {
  * Calculates burn rates for a single site.
  */
 export function calculateSiteBurn(siteId: string): SiteBurnSummary {
-  const thresholds = useSettingsStore.getState().burnThresholds;
+  const { burnThresholds: thresholds, excludeInboundSiteIds } =
+    useSettingsStore.getState();
   const site = useSitesStore.getState().getById(siteId);
   const siteName = site
     ? getSiteNameFromAddress(site.address)
@@ -341,13 +398,11 @@ export function calculateSiteBurn(siteId: string): SiteBurnSummary {
     workforceEntity?.workforces ?? []
   );
   const inventory = getInventoryFromStores(stores);
-
-  // Include cargo from ships currently en route to this planet
-  if (site) {
-    for (const [ticker, amount] of getInTransitShipCargo(site.address)) {
-      inventory.set(ticker, (inventory.get(ticker) ?? 0) + amount);
-    }
-  }
+  const inbound = getInboundCargo(
+    site ? extractPlanetNaturalId(site.address) : null,
+    Date.now()
+  );
+  const countInbound = !excludeInboundSiteIds.includes(siteId);
 
   // Collect all material tickers with any activity
   const allTickers = new Set<string>([
@@ -359,53 +414,25 @@ export function calculateSiteBurn(siteId: string): SiteBurnSummary {
 
   for (const ticker of allTickers) {
     const production = productionRates.get(ticker) ?? { input: 0, output: 0 };
-    const workforce = workforceRates.get(ticker) ?? { consumption: 0 };
+    const workforce = workforceRates.get(ticker) ?? { consumption: 0, allocation: 0 };
 
-    const productionInput = production.input;
-    const productionOutput = production.output;
-    const workforceConsumption = workforce.consumption;
+    const inboundAmount = countInbound ? (inbound.cargo.get(ticker) ?? 0) : 0;
 
-    // Net daily amount: positive = producing, negative = consuming
-    const dailyAmount =
-      productionOutput - productionInput - workforceConsumption;
-
-    const inventoryAmount = inventory.get(ticker) ?? 0;
-
-    // Days remaining calculation
-    // Near-zero net rates (< 0.001 units/day) are floating-point noise from
-    // balanced production chains — treat as effectively zero consumption.
-    let daysRemaining: number;
-    if (dailyAmount >= 0 || Math.abs(dailyAmount) < 0.001) {
-      daysRemaining = Infinity;
-    } else {
-      daysRemaining =
-        inventoryAmount === 0 ? 0 : Math.floor(inventoryAmount / Math.abs(dailyAmount));
-    }
-
-    const type = classifyBurnType(
-      productionInput,
-      productionOutput,
-      workforceConsumption
+    burns.push(
+      buildBurnRate(
+        ticker,
+        production.input,
+        production.output,
+        workforce.consumption,
+        // The store holds whole units; the workforce's remaining allocation
+        // is the fraction already drawn from it. Both get consumed before
+        // the base runs dry, so days/need count both (#102; matches rPrun).
+        // Inbound ship cargo is supply the base will have, so it counts too.
+        (inventory.get(ticker) ?? 0) + workforce.allocation + inboundAmount,
+        inboundAmount,
+        thresholds
+      )
     );
-    const urgency = classifyUrgency(daysRemaining, dailyAmount, thresholds);
-    const need = calculateNeed(dailyAmount, inventoryAmount, thresholds.resupply);
-
-    // Get material name from either source
-    const materialName = production.name ?? workforce.name;
-
-    burns.push({
-      materialTicker: ticker,
-      materialName,
-      dailyAmount,
-      type,
-      productionInput,
-      productionOutput,
-      workforceConsumption,
-      inventoryAmount,
-      daysRemaining,
-      need,
-      urgency,
-    });
   }
 
   return {
@@ -413,6 +440,7 @@ export function calculateSiteBurn(siteId: string): SiteBurnSummary {
     siteName,
     burns,
     mostUrgent: findMostUrgent(burns),
+    hasInboundShips: inbound.hasShips,
     lastCalculated: Date.now(),
   };
 }
@@ -423,4 +451,67 @@ export function calculateSiteBurn(siteId: string): SiteBurnSummary {
 export function calculateAllBurns(): SiteBurnSummary[] {
   const sites = useSitesStore.getState().getAll();
   return sites.map((site) => calculateSiteBurn(site.siteId));
+}
+
+/**
+ * Aggregates per-site burns into one empire-wide row per material.
+ *
+ * Rates and inventory are summed across sites; daysRemaining is
+ * Σinventory / |Σnet| — never an average of per-site days — and need is
+ * recomputed at the empire level, so a site producing a material offsets
+ * the sites consuming it. Unlike a site's mostUrgent, an empire row can
+ * legitimately be 'surplus': a material net-produced across the empire
+ * needs no resupply purchase.
+ *
+ * Inventory counts only sites where the material has burn activity,
+ * matching the per-site semantics (stock at an inactive site feeds no
+ * burn until it is shipped somewhere that consumes it).
+ */
+export function aggregateEmpireBurn(
+  summaries: SiteBurnSummary[],
+  thresholds: BurnThresholds
+): BurnRate[] {
+  interface MaterialTotals {
+    productionInput: number;
+    productionOutput: number;
+    workforceConsumption: number;
+    inventoryAmount: number;
+    inboundAmount: number;
+  }
+
+  const totals = new Map<string, MaterialTotals>();
+
+  for (const summary of summaries) {
+    for (const burn of summary.burns) {
+      const existing = totals.get(burn.materialTicker) ?? {
+        productionInput: 0,
+        productionOutput: 0,
+        workforceConsumption: 0,
+        inventoryAmount: 0,
+        inboundAmount: 0,
+      };
+      existing.productionInput += burn.productionInput;
+      existing.productionOutput += burn.productionOutput;
+      existing.workforceConsumption += burn.workforceConsumption;
+      existing.inventoryAmount += burn.inventoryAmount;
+      existing.inboundAmount += burn.inboundAmount;
+      totals.set(burn.materialTicker, existing);
+    }
+  }
+
+  const rows: BurnRate[] = [];
+  for (const [ticker, t] of totals) {
+    rows.push(
+      buildBurnRate(
+        ticker,
+        t.productionInput,
+        t.productionOutput,
+        t.workforceConsumption,
+        t.inventoryAmount,
+        t.inboundAmount,
+        thresholds
+      )
+    );
+  }
+  return rows;
 }

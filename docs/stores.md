@@ -32,14 +32,14 @@ Every `PrunApi.Store` has a `type` field that distinguishes its purpose:
 
 ### `PrunApi.Material.name` is camelCase
 
-`material.name` is an internal identifier like `"pioneerLuxuryDrink"`, not a display string. Use `material.ticker` for matching against APEX UI elements. The `toDisplayName()` helper in `lib/act/action-steps/cont-utils.ts` converts to spaced title-case if a display name is needed.
+`material.name` is an internal identifier like `"pioneerLuxuryDrink"`, not a display string. Use `material.ticker` for matching against APEX UI elements. The `selectMaterial()` helper in `lib/act/action-steps/cont-utils.ts` picks a material in an APEX form.
 
 ## Singleton Stores (normal Zustand)
 
 - `connection` — WebSocket connection state, message count, APEX unresponsiveness detection
-- `gameState` — Whether APEX UI is visible (mobile-only, controls shadow host opacity)
+- `gameState` — Active tab, filters, open sheet, open BURNACT/REPAIRACT form, whether APEX is visible
 - `settings` — User preferences (burn thresholds, FIO credentials, theme)
-- `screens` — Linked APEX screens for quick navigation
+- `reference` — Material list (from the game at login, FIO before that) and FIO exchange prices
 - `company` — Player company info
 - `warehouses` — CX warehouse locations and inventory
 - `cache` — localStorage rehydration state

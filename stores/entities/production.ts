@@ -11,25 +11,28 @@ export const useProductionStore = createEntityStore<PrunApi.ProductionLine>(
 );
 
 /**
- * Tracks which siteIds have had production data explicitly arrive (via
- * WebSocket or FIO). A site absent from this set has not been loaded yet —
- * even if productionFetched is true for the store as a whole.
+ * Tracks which sites have received production data this session.
+ * Production arrives per-site, so "no lines in the store" is ambiguous:
+ * either the site genuinely has no production lines, or its data simply
+ * hasn't arrived yet. This set disambiguates so the UI can show an honest
+ * "unknown" instead of a false "stopped". Session-scoped — cleared on
+ * reconnect; cache-rehydrated lines self-evidence as loaded via their presence.
  */
 interface ProductionLoadedState {
-  loadedSiteIds: Set<string>;
-  markSitesLoaded: (siteIds: string[]) => void;
+  loadedSiteIds: ReadonlySet<string>;
+  markSitesLoaded: (siteIds: Iterable<string>) => void;
+  clear: () => void;
 }
 
 export const useProductionLoadedStore = create<ProductionLoadedState>((set) => ({
   loadedSiteIds: new Set<string>(),
-  markSitesLoaded: (siteIds) => {
-    if (siteIds.length === 0) return;
+  markSitesLoaded: (siteIds) =>
     set((state) => {
       const next = new Set(state.loadedSiteIds);
       for (const id of siteIds) next.add(id);
       return { loadedSiteIds: next };
-    });
-  },
+    }),
+  clear: () => set({ loadedSiteIds: new Set<string>() }),
 }));
 
 /**

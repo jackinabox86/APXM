@@ -23,7 +23,8 @@ Thumbs.db
 .env
 .env.local
 
-# Claude Code config (lives in context/ repo, symlinked here)
-CLAUDE.md
-.claude/settings.json
-.claude/commands/
+# Claude Code
+.claude/
+
+# OpenWolf runtime state (syncable files live in project-context)
+.wolf/

@@ -4,11 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**APXM** is a cross-browser extension providing a mobile-optimised touch interface and desktop Empire HUD for [Prosperous Universe](https://prosperousuniverse.com). It observes WebSocket traffic between APEX and the game server, decodes game messages, and renders rich UIs via React.
+**APXM** is a cross-browser extension providing a mobile-optimised touch interface for [Prosperous Universe](https://prosperousuniverse.com). It observes WebSocket traffic between APEX and the game server, decodes game messages, and renders rich UIs via React.
 
-**Key Goal**: Port action runner features from [refined-prun](https://github.com/refined-prun/refined-prun) desktop extension to work on mobile via Orion browser. Desktop and mobile share the same compiled bundle—CSS hashes are identical across platforms.
+**This is a fork** of [Zillatron27/APXM](https://github.com/Zillatron27/APXM) (`upstream`), rebuilt on v1.4.0. It adds BURNACT and REPAIRACT (buy and transfer through the ACT engine), the fork's look and header, and startup that runs beside [refined-prun](https://github.com/refined-prun/refined-prun). Keep upstream files close to upstream so its releases merge cleanly. Pull requests go to `jackinabox86/APXM`, never upstream.
 
-**Platform Support**: iOS/iPadOS (Orion), Android (Firefox/Kiwi), Desktop (Chrome/Firefox with HUD overlay)
+Desktop and mobile share the same compiled bundle—CSS hashes are identical across platforms.
+
+**Platform Support**: iOS/iPadOS (Orion), Android (Firefox/Kiwi), dormant on desktop unless `?apxm_force`
 
 ## Commands
 
@@ -28,13 +30,11 @@ pnpm run build:firefox    # Firefox MV2 → .output/firefox-mv2/
 pnpm test                 # Run all tests (Vitest)
 pnpm test -- pattern      # Run matching tests (e.g., pnpm test -- burn)
 pnpm test --run           # Single run (no watch)
+pnpm run typecheck        # tsc --noEmit
 
 # Packaging
 pnpm run zip              # Chrome zip
 pnpm run zip:firefox      # Firefox zip + sources (for AMO)
-
-# Desktop shell (separate Vite app at apxm.27bit.dev)
-cd shell && pnpm install && pnpm run build
 ```
 
 ## Key Constraint: Message Batching
@@ -70,6 +70,7 @@ Run `find docs/ -name "*.md" | sort` to see available docs. Read based on task:
 | Adding stores or message handlers | `docs/stores.md` |
 | Working with material identifiers (ticker / name / display name) | `docs/stores.md` |
 | Writing or fixing tests | `docs/testing.md` |
+| Testing a build in the real game on an emulated phone | `docs/live-testing.md` |
 | Action runner / mobile DOM interaction | `docs/mobile-integration.md` |
 | Debugging WebSocket bridge or coexistence with refined-prun | `docs/architecture.md` |
 
@@ -81,4 +82,4 @@ Run `find docs/ -name "*.md" | sort` to see available docs. Read based on task:
 - **Tailwind CSS** — Utility styling
 - **Vitest** — Unit testing
 - **WXT** — Cross-browser extension framework (Vite-based)
-- **Helm** — Desktop galaxy map (pixi.js)
+

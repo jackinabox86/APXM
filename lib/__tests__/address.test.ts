@@ -3,7 +3,6 @@ import type { PrunApi } from '../../types/prun-api';
 import {
   getEntityDisplayName,
   extractPlanetNaturalId,
-  extractSystemNaturalId,
 } from '../address';
 
 function makeAddress(...lines: PrunApi.AddressLine[]): PrunApi.Address {
@@ -52,9 +51,9 @@ describe('getEntityDisplayName', () => {
     expect(getEntityDisplayName(address)).toBe('LS-014b');
   });
 
-  it('returns station name for station address', () => {
+  it('returns the CX 3-letter code (naturalId) for a station address', () => {
     const address = makeAddress(station('Antares Station', 'ANT'));
-    expect(getEntityDisplayName(address)).toBe('Antares Station');
+    expect(getEntityDisplayName(address)).toBe('ANT');
   });
 
   it('returns Unknown for empty address', () => {
@@ -70,11 +69,18 @@ describe('getEntityDisplayName', () => {
   });
 
   it('handles multi-letter planet suffix', () => {
+    // The whole suffix after the system naturalId survives the replace,
+    // not just a single letter.
     const address = makeAddress(
       system('Romulan', 'ZV-759'),
-      planet('ZV-759d', 'ZV-759d')
+      planet('ZV-759ab', 'ZV-759ab')
     );
-    expect(getEntityDisplayName(address)).toBe('Romulan d');
+    expect(getEntityDisplayName(address)).toBe('Romulan ab');
+  });
+
+  it('falls back to station name when naturalId is empty', () => {
+    const address = makeAddress(station('Hortus Station', ''));
+    expect(getEntityDisplayName(address)).toBe('Hortus Station');
   });
 });
 
@@ -87,17 +93,5 @@ describe('extractPlanetNaturalId', () => {
   it('returns null when no planet line', () => {
     const address = makeAddress(station('ANT', 'ANT'));
     expect(extractPlanetNaturalId(address)).toBeNull();
-  });
-});
-
-describe('extractSystemNaturalId', () => {
-  it('returns system naturalId when present', () => {
-    const address = makeAddress(system('Moria', 'OT-580'));
-    expect(extractSystemNaturalId(address)).toBe('OT-580');
-  });
-
-  it('returns null when no system line', () => {
-    const address = makeAddress(planet('Montem', 'OT-580b'));
-    expect(extractSystemNaturalId(address)).toBeNull();
   });
 });

@@ -12,6 +12,8 @@ import type {
   FioProductionLine,
   FioStorage,
   FioSite,
+  FioMaterial,
+  FioExchangeEntry,
 } from './types';
 
 const FIO_BASE_URL = 'https://rest.fnar.net';
@@ -25,8 +27,15 @@ async function handleResponse<T>(response: Response): Promise<FioResult<T>> {
     if (response.status === 204) {
       return { ok: true, data: [] as unknown as T };
     }
-    const data = await response.json();
-    return { ok: true, data };
+    // A 2xx status with an unparseable body is still a failure the caller
+    // must see as a FioResult, not a rejected promise.
+    try {
+      const data = await response.json();
+      return { ok: true, data };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to parse response body';
+      return { ok: false, error: { type: 'parse', message } };
+    }
   }
 
   let error: FioError;
@@ -56,12 +65,51 @@ async function fioFetch<T>(
         Authorization: apiKey,
         Accept: 'application/json',
       },
+      // A stalled server must surface as a network error, not an endless spinner
+      signal: AbortSignal.timeout(15000),
     });
-    return handleResponse<T>(response);
+    return await handleResponse<T>(response);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown network error';
     return { ok: false, error: { type: 'network', message } };
   }
+}
+
+/**
+ * Makes an anonymous GET request to a public FIO endpoint.
+ * Reference data (materials, exchange prices) needs no Authorization
+ * header, so these requests work without a configured FIO account.
+ */
+async function fioFetchPublic<T>(endpoint: string): Promise<FioResult<T>> {
+  try {
+    const response = await fetch(`${FIO_BASE_URL}${endpoint}`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+      },
+      // A stalled server must surface as a network error, not an endless spinner
+      signal: AbortSignal.timeout(15000),
+    });
+    return await handleResponse<T>(response);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown network error';
+    return { ok: false, error: { type: 'network', message } };
+  }
+}
+
+/**
+ * Fetches the full materials database (public reference data).
+ */
+export async function fetchAllMaterials(): Promise<FioResult<FioMaterial[]>> {
+  return fioFetchPublic<FioMaterial[]>('/material/allmaterials');
+}
+
+/**
+ * Fetches simplified market data for all materials on all exchanges
+ * (public; FIO caches this server-side for ~15 minutes).
+ */
+export async function fetchExchangeAll(): Promise<FioResult<FioExchangeEntry[]>> {
+  return fioFetchPublic<FioExchangeEntry[]>('/exchange/all');
 }
 
 /**
@@ -70,7 +118,7 @@ async function fioFetch<T>(
 export async function fetchWorkforce(
   config: FioConfig
 ): Promise<FioResult<FioWorkforce[]>> {
-  return fioFetch<FioWorkforce[]>(`/workforce/${config.username}`, config.apiKey);
+  return fioFetch<FioWorkforce[]>(`/workforce/${encodeURIComponent(config.username)}`, config.apiKey);
 }
 
 /**
@@ -79,7 +127,7 @@ export async function fetchWorkforce(
 export async function fetchProduction(
   config: FioConfig
 ): Promise<FioResult<FioProductionLine[]>> {
-  return fioFetch<FioProductionLine[]>(`/production/${config.username}`, config.apiKey);
+  return fioFetch<FioProductionLine[]>(`/production/${encodeURIComponent(config.username)}`, config.apiKey);
 }
 
 /**
@@ -88,7 +136,7 @@ export async function fetchProduction(
 export async function fetchStorage(
   config: FioConfig
 ): Promise<FioResult<FioStorage[]>> {
-  return fioFetch<FioStorage[]>(`/storage/${config.username}`, config.apiKey);
+  return fioFetch<FioStorage[]>(`/storage/${encodeURIComponent(config.username)}`, config.apiKey);
 }
 
 /**
@@ -97,7 +145,7 @@ export async function fetchStorage(
 export async function fetchSites(
   config: FioConfig
 ): Promise<FioResult<FioSite[]>> {
-  return fioFetch<FioSite[]>(`/sites/${config.username}`, config.apiKey);
+  return fioFetch<FioSite[]>(`/sites/${encodeURIComponent(config.username)}`, config.apiKey);
 }
 
 /**
@@ -110,7 +158,7 @@ export async function testConnection(
   config: FioConfig
 ): Promise<FioResult<true>> {
   const result = await fioFetch<FioSite[]>(
-    `/sites/${config.username}`,
+    `/sites/${encodeURIComponent(config.username)}`,
     config.apiKey
   );
   if (result.ok) {

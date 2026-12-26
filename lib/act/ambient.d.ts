@@ -4,10 +4,12 @@
 
 declare const C: Record<string, Record<string, string>>;
 
-// Async: waits up to ~10 s for the first matching element; resolves null on timeout.
+// Async: waits up to timeoutMs (default 10 s) for the first matching element;
+// resolves null on timeout. Signature must match select-dom.ts selectWait.
 declare function $<T extends HTMLElement = HTMLElement>(
   root: Element | Document,
   selector: string,
+  timeoutMs?: number,
 ): Promise<T | null>;
 
 // Synchronous: returns first matching element or null.

@@ -1,15 +1,246 @@
-import { useState, useEffect, useMemo } from 'react';
-import { Card, MaterialTile } from '../shared';
-import { useSettingsStore, DEFAULT_THRESHOLDS } from '../../stores/settings';
+import { useState, useEffect } from 'react';
+import { Panel, MaterialTile, btnPrimary, btnSecondary, btnSegment } from '../shared';
+import {
+  useSettingsStore,
+  DEFAULT_THRESHOLDS,
+  DEFAULT_REPAIR_THRESHOLDS,
+  type MaterialTheme,
+} from '../../stores/settings';
 import { testConnection, populateStoresFromFio, type FioProgressStep } from '../../lib/fio';
 import { clearAllCache } from '../../stores/cache';
-import { BUILD_VERSION } from '../../lib/constants';
-import { openMobileBuffer, closeMobileBuffer } from '../../lib/mobile-buffer-navigator';
-import { useRepairStatus, sortByAge } from '../repair/useRepairStatus';
-import { useSitesStore } from '../../stores/entities/sites';
-import { getEntityDisplayName } from '../../lib/address';
+import { formatRelativeTimeVerbose } from '../../lib/format-time';
+import { themePresets } from '../../lib/theme';
+import {
+  setRefreshMode as applyRefreshMode,
+  executeBatchRefresh,
+  type RefreshMode,
+} from '../../lib/buffer-refresh';
+import { useRefreshState } from '../../stores/refreshState';
+import { useGameState } from '../../stores/gameState';
+import { useSitesStore } from '../../stores/entities';
+import { StatusPanelsSetting } from './StatusPanelsSetting';
+import {
+  scanBufferCards,
+  deleteBufferCards,
+  commandPrefix,
+  type BufferCard,
+} from '../../lib/buffer-cards';
+
+const materialThemeOptions: { id: MaterialTheme; label: string }[] = [
+  { id: 'rprun', label: 'rPrUn' },
+  { id: 'prun', label: 'PrUn' },
+  { id: 'drydock', label: 'DryDock' },
+];
+
+const refreshModeOptions: { id: RefreshMode; label: string }[] = [
+  { id: 'manual', label: 'Manual' },
+  { id: 'batch', label: 'Batch' },
+  { id: 'auto', label: 'Auto' },
+];
+
+// PrUn's currency set is fixed (ECD excluded — legacy, not spendable).
+// null = derive from the company's faction (the unchanged default).
+const primaryCurrencyOptions: { id: string | null; label: string }[] = [
+  { id: null, label: 'Auto' },
+  { id: 'AIC', label: 'AIC' },
+  { id: 'CIS', label: 'CIS' },
+  { id: 'ICA', label: 'ICA' },
+  { id: 'NCC', label: 'NCC' },
+];
+
+/** 24-bit hex number → CSS hex string, for inline preset-preview swatches. */
+function toCssHex(value: number): string {
+  return `#${value.toString(16).padStart(6, '0')}`;
+}
 
 type ConnectionStatus = 'untested' | 'testing' | 'valid' | 'invalid';
+
+/**
+ * Dev-build-only refresh mode picker. Surfaces the batch/auto modes that are
+ * otherwise URL-param-gated (?apxm_refresh=…) so device testing doesn't need
+ * URL editing. Dev builds honour the persisted choice at startup
+ * (initRefreshMode); production ignores it and always starts manual.
+ */
+function DevRefreshModePane() {
+  const mode = useRefreshState((s) => s.mode);
+  const isRefreshing = useRefreshState((s) => s.isRefreshing);
+  const completedCount = useRefreshState((s) => s.completedCount);
+  const totalCount = useRefreshState((s) => s.totalCount);
+  const persistRefreshMode = useSettingsStore((s) => s.setRefreshMode);
+  const actionInFlight = useGameState((s) => s.actionInFlight);
+
+  function selectMode(next: RefreshMode): void {
+    applyRefreshMode(next); // runtime: module var + refreshState store
+    persistRefreshMode(next); // storage: read back at next startup (dev only)
+  }
+
+  function handleRefreshAll(): void {
+    if (isRefreshing || actionInFlight) return;
+    const siteIds = useSitesStore
+      .getState()
+      .getAll()
+      .map((s) => s.siteId);
+    if (siteIds.length === 0) return;
+    executeBatchRefresh({ siteIds });
+  }
+
+  return (
+    <Panel title="Refresh Mode">
+      <div className="space-y-3">
+        <div className="flex gap-2">
+          {refreshModeOptions.map((option) => (
+            <button
+              key={option.id}
+              onClick={() => selectMode(option.id)}
+              className={`flex-1 min-h-touch px-4 py-2 ${btnSegment(mode === option.id)}`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        <p className="text-xs text-apxm-muted">
+          Manual: per-base refresh buttons. Batch: adds Refresh All below. Auto:
+          refreshes every base after login — applies from the next reload.
+        </p>
+
+        {mode === 'batch' && (
+          <button
+            onClick={handleRefreshAll}
+            disabled={isRefreshing || actionInFlight}
+            // Dim only when another driver holds the lock; during our own
+            // batch the progress label is the feedback.
+            className={`${btnSecondary} w-full min-h-touch ${
+              actionInFlight && !isRefreshing ? 'opacity-30' : ''
+            }`}
+          >
+            {isRefreshing
+              ? `Refreshing ${completedCount}/${totalCount}…`
+              : 'Refresh all bases'}
+          </button>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
+/** Cards grouped by command prefix, largest group first. */
+export function groupCards(cards: BufferCard[]): { prefix: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const card of cards) {
+    const prefix = commandPrefix(card.command) || '(blank)';
+    counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+  }
+  return Array.from(counts, ([prefix, count]) => ({ prefix, count })).sort(
+    (a, b) => b.count - a.count || a.prefix.localeCompare(b.prefix)
+  );
+}
+
+/**
+ * Dev-build-only buffer-card sweeper (#84 remedy): scan the Buffer stack,
+ * pick command groups, bulk-delete. Deletions are server-synced and APEX asks
+ * no confirmation, so the delete button carries the count — that tap is the
+ * informed commit. Nothing is pre-selected.
+ */
+function DevBufferCardsPane() {
+  const [cards, setCards] = useState<BufferCard[] | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [working, setWorking] = useState<'scan' | 'delete' | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function handleScan(): Promise<void> {
+    if (working) return;
+    setWorking('scan');
+    setMessage(null);
+    setSelected(new Set());
+    const result = await scanBufferCards();
+    if (result.ok) {
+      setCards(result.cards);
+      if (result.cards.length === 0) setMessage('Buffer stack is empty.');
+    } else {
+      setMessage(result.error);
+    }
+    setWorking(null);
+  }
+
+  async function handleDelete(): Promise<void> {
+    if (working || selected.size === 0) return;
+    setWorking('delete');
+    setMessage(null);
+    const result = await deleteBufferCards(selected);
+    setMessage(
+      result.ok
+        ? `Deleted ${result.deleted} card${result.deleted === 1 ? '' : 's'}.`
+        : `Deleted ${result.deleted}, then failed: ${result.error}`
+    );
+    // Rescan is authoritative after any deletes; drop the stale inventory.
+    setCards(null);
+    setSelected(new Set());
+    setWorking(null);
+  }
+
+  function toggleGroup(prefix: string): void {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(prefix)) next.delete(prefix);
+      else next.add(prefix);
+      return next;
+    });
+  }
+
+  const groups = cards ? groupCards(cards) : [];
+  const selectedCount = cards
+    ? cards.filter((c) => selected.has(commandPrefix(c.command) || '(blank)')).length
+    : 0;
+
+  return (
+    <Panel title="Buffer Cards">
+      <div className="space-y-3">
+        <p className="text-xs text-apxm-muted">
+          Driven actions leave junk cards in the BUFFER stack. Scan, pick
+          command groups, delete. Deletion is immediate — APEX asks no
+          confirmation.
+        </p>
+
+        <button
+          onClick={handleScan}
+          disabled={working !== null}
+          className={`${btnSecondary} w-full min-h-touch`}
+        >
+          {working === 'scan' ? 'Scanning…' : 'Scan buffer cards'}
+        </button>
+
+        {groups.length > 0 && (
+          <>
+            <div className="flex flex-wrap gap-2">
+              {groups.map((g) => (
+                <button
+                  key={g.prefix}
+                  onClick={() => toggleGroup(g.prefix)}
+                  disabled={working !== null}
+                  className={`min-h-touch px-3 py-2 ${btnSegment(selected.has(g.prefix))}`}
+                >
+                  {g.prefix} ×{g.count}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={handleDelete}
+              disabled={working !== null || selectedCount === 0}
+              className={`${btnPrimary} w-full min-h-touch disabled:opacity-30`}
+            >
+              {working === 'delete'
+                ? 'Deleting…'
+                : `Delete ${selectedCount} card${selectedCount === 1 ? '' : 's'}`}
+            </button>
+          </>
+        )}
+
+        {message && <p className="text-xs font-mono text-apxm-text">{message}</p>}
+      </div>
+    </Panel>
+  );
+}
 
 const STEP_LABELS: Record<FioProgressStep, string> = {
   sites: 'Sites',
@@ -18,19 +249,15 @@ const STEP_LABELS: Record<FioProgressStep, string> = {
   production: 'Production',
 };
 
-function formatRelativeTime(timestamp: number): string {
-  const seconds = Math.floor((Date.now() - timestamp) / 1000);
-  if (seconds < 60) return 'just now';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} minutes ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hours ago`;
-  return `${Math.floor(seconds / 86400)} days ago`;
-}
-
 export function validateThresholds(
   critical: number,
   warning: number,
   resupply: number
 ): string | null {
+  // An empty input parses to NaN, which would pass every comparison below
+  if (![critical, warning, resupply].every(Number.isFinite)) {
+    return 'All values must be numbers';
+  }
   if (critical <= 0 || warning <= 0 || resupply <= 0) {
     return 'All values must be greater than 0';
   }
@@ -43,8 +270,25 @@ export function validateThresholds(
   return null;
 }
 
+export function validateRepairThresholds(
+  threshold: number,
+  offset: number
+): string | null {
+  // An empty input parses to NaN, which would pass every comparison below
+  if (![threshold, offset].every(Number.isFinite)) {
+    return 'All values must be numbers';
+  }
+  if (threshold <= 0 || offset <= 0) {
+    return 'All values must be greater than 0';
+  }
+  if (offset >= threshold) {
+    return 'Offset must be less than the threshold';
+  }
+  return null;
+}
+
 export function SettingsView() {
-  const { fio, setFioConfig, setFioLastFetch, materialTheme, setMaterialTheme, burnThresholds, setBurnThresholds } = useSettingsStore();
+  const { fio, setFioConfig, setFioLastFetch, materialTheme, setMaterialTheme, uiTheme, setUiTheme, burnThresholds, setBurnThresholds, preferredCurrency, setPreferredCurrency } = useSettingsStore();
 
   // Burn threshold local state — strings for free-form editing, persist on valid input
   const [critical, setCritical] = useState(String(burnThresholds.critical));
@@ -94,6 +338,46 @@ export function SettingsView() {
     setThresholdError(null);
   };
 
+  // Repair threshold local state — same string-edit pattern as burn thresholds
+  const { repairThresholds, setRepairThresholds } = useSettingsStore();
+  const [repairThreshold, setRepairThreshold] = useState(String(repairThresholds.threshold));
+  const [repairOffset, setRepairOffset] = useState(String(repairThresholds.offset));
+  const [repairError, setRepairError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRepairThreshold(String(repairThresholds.threshold));
+    setRepairOffset(String(repairThresholds.offset));
+  }, [repairThresholds.threshold, repairThresholds.offset]);
+
+  const handleRepairChange = (field: 'threshold' | 'offset', value: string) => {
+    if (field === 'threshold') setRepairThreshold(value);
+    if (field === 'offset') setRepairOffset(value);
+
+    const num = parseFloat(value);
+    if (isNaN(num) || value.trim() === '') {
+      setRepairError(null);
+      return;
+    }
+
+    const current = {
+      threshold: parseFloat(repairThreshold),
+      offset: parseFloat(repairOffset),
+      [field]: num,
+    };
+
+    const error = validateRepairThresholds(current.threshold, current.offset);
+    setRepairError(error);
+
+    if (!error) {
+      setRepairThresholds({ [field]: num });
+    }
+  };
+
+  const handleResetRepairThresholds = () => {
+    setRepairThresholds(DEFAULT_REPAIR_THRESHOLDS);
+    setRepairError(null);
+  };
+
   const [username, setUsername] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('untested');
@@ -102,11 +386,6 @@ export function SettingsView() {
   const [refreshStep, setRefreshStep] = useState<FioProgressStep | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [isClearing, setIsClearing] = useState(false);
-
-  // Debug — temporary Stage 2 buffer navigator test scaffold.
-  const [debugCommand, setDebugCommand] = useState('MTRA');
-  const [debugStatus, setDebugStatus] = useState<string | null>(null);
-  const [debugBusy, setDebugBusy] = useState(false);
 
   // Initialize form from stored config
   useEffect(() => {
@@ -181,85 +460,51 @@ export function SettingsView() {
     setIsClearing(false);
   };
 
-  const handleDebugOpen = async () => {
-    const command = debugCommand.trim();
-    setDebugBusy(true);
-    setDebugStatus(`Opening "${command}"...`);
-    const ok = await openMobileBuffer(command);
-    setDebugStatus(
-      ok
-        ? `Opened "${command}" — APEX is hidden off-screen. Return to APEX to confirm, then press Close.`
-        : `Failed to open "${command}" — see console. Page was restored.`
-    );
-    setDebugBusy(false);
-  };
-
-  const handleDebugClose = async () => {
-    setDebugBusy(true);
-    setDebugStatus('Closing buffer...');
-    await closeMobileBuffer();
-    setDebugStatus('Closed — APEX restored to the Stacks top level.');
-    setDebugBusy(false);
-  };
-
-  const repairStatuses = useRepairStatus();
-  const sortedRepair = useMemo(() =>
-    sortByAge(repairStatuses)
-      .filter((s) => s.oldestBuildingAgeDays !== null)
-      .map((s) => {
-        const site = useSitesStore.getState().getById(s.siteId);
-        return {
-          siteId: s.siteId,
-          name: site ? getEntityDisplayName(site.address) : s.siteId,
-          ageDays: s.oldestBuildingAgeDays as number,
-        };
-      }),
-  [repairStatuses]);
-
   const hasUnsavedChanges =
     username !== (fio.username ?? '') || apiKey !== (fio.apiKey ?? '');
 
   return (
     <div className="space-y-4">
+      <StatusPanelsSetting />
+
       {/* Burn Thresholds Section */}
-      <Card>
-        <h2 className="text-prun-yellow text-sm font-semibold mb-1">Burn Thresholds</h2>
+      <Panel title="Burn Thresholds">
         <p className="text-xs text-apxm-muted mb-3">All fields in days</p>
 
         <div className="space-y-3">
           <div className="flex gap-3">
             <div className="flex-1">
-              <label className="block text-apxm-muted text-xs mb-1">Critical (red)</label>
+              <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">Critical (red)</label>
               <input
                 type="number"
                 value={critical}
                 onChange={(e) => handleThresholdChange('critical', e.target.value)}
-                className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent rounded text-apxm-text outline-none focus:border-prun-yellow"
+                className="w-full min-h-touch px-3 py-2 text-sm font-mono bg-apxm-bg border border-apxm-accent text-apxm-text outline-none focus:border-prun-yellow"
               />
             </div>
 
             <div className="flex-1">
-              <label className="block text-apxm-muted text-xs mb-1">Warning (yellow)</label>
+              <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">Warning (yellow)</label>
               <input
                 type="number"
                 value={warning}
                 onChange={(e) => handleThresholdChange('warning', e.target.value)}
-                className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent rounded text-apxm-text outline-none focus:border-prun-yellow"
+                className="w-full min-h-touch px-3 py-2 text-sm font-mono bg-apxm-bg border border-apxm-accent text-apxm-text outline-none focus:border-prun-yellow"
               />
             </div>
 
             <div className="flex-1">
-              <label className="block text-apxm-muted text-xs mb-1">Resupply</label>
+              <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">Resupply</label>
               <input
                 type="number"
                 value={resupply}
                 onChange={(e) => handleThresholdChange('resupply', e.target.value)}
-                className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent rounded text-apxm-text outline-none focus:border-prun-yellow"
+                className="w-full min-h-touch px-3 py-2 text-sm font-mono bg-apxm-bg border border-apxm-accent text-apxm-text outline-none focus:border-prun-yellow"
               />
             </div>
           </div>
 
-          <p className="text-xs text-apxm-muted">Resupply: target amount of supply for the burn &apos;Need&apos; column</p>
+          <p className="text-xs text-apxm-muted">Resupply: target amount of supply for the burn 'Need' column</p>
 
           {thresholdError && (
             <p className="text-xs text-status-critical">{thresholdError}</p>
@@ -267,37 +512,80 @@ export function SettingsView() {
 
           <button
             onClick={handleResetThresholds}
-            className="w-full min-h-touch px-4 py-2 text-sm rounded border border-apxm-accent text-apxm-muted font-semibold hover:border-prun-yellow hover:text-prun-yellow"
+            className={`w-full min-h-touch px-4 py-2 ${btnSecondary}`}
           >
             Reset to Defaults
           </button>
         </div>
-      </Card>
+      </Panel>
+
+      {/* Repair Thresholds Section */}
+      <Panel title="Repair Thresholds">
+        <p className="text-xs text-apxm-muted mb-3">
+          Days since last repair on a base's production buildings
+        </p>
+
+        <div className="space-y-3">
+          <div className="flex gap-3">
+            <div className="flex-1">
+              <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">Threshold (red)</label>
+              <input
+                type="number"
+                value={repairThreshold}
+                onChange={(e) => handleRepairChange('threshold', e.target.value)}
+                className="w-full min-h-touch px-3 py-2 text-sm font-mono bg-apxm-bg border border-apxm-accent text-apxm-text outline-none focus:border-prun-yellow"
+              />
+            </div>
+
+            <div className="flex-1">
+              <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">Offset (yellow)</label>
+              <input
+                type="number"
+                value={repairOffset}
+                onChange={(e) => handleRepairChange('offset', e.target.value)}
+                className="w-full min-h-touch px-3 py-2 text-sm font-mono bg-apxm-bg border border-apxm-accent text-apxm-text outline-none focus:border-prun-yellow"
+              />
+            </div>
+          </div>
+
+          <p className="text-xs text-apxm-muted">
+            Offset: turns yellow this many days before the threshold (e.g. 60/10 → yellow at 50d, red at 60d)
+          </p>
+
+          {repairError && <p className="text-xs text-status-critical">{repairError}</p>}
+
+          <button
+            onClick={handleResetRepairThresholds}
+            className={`w-full min-h-touch px-4 py-2 ${btnSecondary}`}
+          >
+            Reset to Defaults
+          </button>
+        </div>
+      </Panel>
 
       {/* FIO API Key Section */}
-      <Card>
-        <h2 className="text-prun-yellow text-sm font-semibold mb-3">FIO API Key</h2>
+      <Panel title="FIO API Key">
 
         <div className="space-y-3">
           <div>
-            <label className="block text-apxm-muted text-xs mb-1">Username</label>
+            <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">Username</label>
             <input
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               placeholder="FIO username"
-              className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent rounded text-apxm-text placeholder:text-apxm-muted/50 outline-none focus:border-prun-yellow"
+              className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent text-apxm-text placeholder:text-apxm-muted outline-none focus:border-prun-yellow"
             />
           </div>
 
           <div>
-            <label className="block text-apxm-muted text-xs mb-1">API Key</label>
+            <label className="block font-mono text-[10px] uppercase tracking-wide text-apxm-muted mb-1">API Key</label>
             <input
               type="text"
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               placeholder="Your FIO API key"
-              className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent rounded text-apxm-text placeholder:text-apxm-muted/50 outline-none focus:border-prun-yellow font-mono"
+              className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent text-apxm-text placeholder:text-apxm-muted outline-none focus:border-prun-yellow font-mono"
             />
           </div>
 
@@ -305,14 +593,14 @@ export function SettingsView() {
             <button
               onClick={handleSave}
               disabled={!hasUnsavedChanges}
-              className="flex-1 min-h-touch px-4 py-2 text-sm rounded bg-prun-yellow text-apxm-bg font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`flex-1 min-h-touch px-4 py-2 ${btnPrimary} disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               Save
             </button>
             <button
               onClick={handleTestConnection}
               disabled={connectionStatus === 'testing'}
-              className="flex-1 min-h-touch px-4 py-2 text-sm rounded border border-prun-yellow text-prun-yellow font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+              className={`flex-1 min-h-touch px-4 py-2 ${btnSecondary} disabled:opacity-50 disabled:cursor-not-allowed`}
             >
               {connectionStatus === 'testing' ? 'Testing...' : 'Test Connection'}
             </button>
@@ -337,24 +625,23 @@ export function SettingsView() {
             </div>
           )}
         </div>
-      </Card>
+      </Panel>
 
       {/* FIO Data Section */}
-      <Card>
-        <h2 className="text-prun-yellow text-sm font-semibold mb-3">FIO Data</h2>
+      <Panel title="FIO Data">
 
         <div className="space-y-3">
           <div className="flex items-center justify-between text-sm">
             <span className="text-apxm-muted">Last refresh:</span>
             <span className="text-apxm-text">
-              {fio.lastFetch ? formatRelativeTime(fio.lastFetch) : 'Never'}
+              {fio.lastFetch ? formatRelativeTimeVerbose(fio.lastFetch) : 'Never'}
             </span>
           </div>
 
           <button
             onClick={handleRefresh}
             disabled={isRefreshing || !fio.apiKey || !fio.username}
-            className="w-full min-h-touch px-4 py-2 text-sm rounded border border-prun-yellow text-prun-yellow font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+            className={`w-full min-h-touch px-4 py-2 ${btnSecondary} disabled:opacity-50 disabled:cursor-not-allowed`}
           >
             {isRefreshing && refreshStep
               ? `Fetching ${STEP_LABELS[refreshStep]}...`
@@ -366,53 +653,105 @@ export function SettingsView() {
           {refreshError && (
             <div className="text-sm text-status-critical">{refreshError}</div>
           )}
-        </div>
-      </Card>
 
-      {/* Cached Data Section */}
-      <Card>
-        <h2 className="text-prun-yellow text-sm font-semibold mb-3">Cached Data</h2>
-        <div className="space-y-3">
-          <p className="text-xs text-apxm-muted">
-            Entity data is cached locally to speed up page loads.
-            Clear if you experience stale or incorrect data.
-          </p>
-          <button
-            onClick={handleClearCache}
-            disabled={isClearing}
-            className="w-full min-h-touch px-4 py-2 text-sm rounded border border-apxm-accent text-apxm-muted font-semibold hover:border-prun-yellow hover:text-prun-yellow disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {isClearing ? 'Clearing...' : 'Clear Cached Data'}
-          </button>
+          {/* Local cache controls live alongside the FIO refresh — both are
+              "data freshness" actions, so they share one pane. */}
+          <div className="pt-3 border-t border-apxm-accent/40 space-y-3">
+            <p className="text-xs text-apxm-muted">
+              Entity data is cached locally to speed up page loads.
+              Clear if you experience stale or incorrect data.
+            </p>
+            <button
+              onClick={handleClearCache}
+              disabled={isClearing}
+              className={`w-full min-h-touch px-4 py-2 ${btnSecondary} disabled:opacity-50 disabled:cursor-not-allowed`}
+            >
+              {isClearing ? 'Clearing...' : 'Clear Cached Data'}
+            </button>
+          </div>
         </div>
-      </Card>
+      </Panel>
+
+      {/* Primary Currency Section */}
+      <Panel title="Primary Currency">
+        <div className="space-y-3">
+          <div className="flex gap-2">
+            {primaryCurrencyOptions.map((option) => (
+              <button
+                key={option.label}
+                onClick={() => setPreferredCurrency(option.id)}
+                className={`flex-1 min-h-touch px-2 py-2 ${btnSegment(preferredCurrency === option.id)}`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-apxm-muted">
+            The headline balance on the Status tab. Auto uses your company&apos;s
+            faction currency.
+          </p>
+        </div>
+      </Panel>
+
+      {/* UI Theme Section */}
+      <Panel title="Theme">
+
+        <div className="grid grid-cols-2 gap-2">
+          {themePresets.map((preset, index) => {
+            const selected = uiTheme === preset.id;
+            const { tokens } = preset;
+            // A lone trailing item (odd count) spans both columns and centres
+            // itself at a single column's width, rather than sitting left.
+            const isLoneLast =
+              index === themePresets.length - 1 && themePresets.length % 2 === 1;
+            return (
+              <button
+                key={preset.id}
+                onClick={() => setUiTheme(preset.id)}
+                aria-pressed={selected}
+                className={`min-h-touch flex flex-col items-start gap-2 p-2 border ${
+                  isLoneLast ? 'col-span-2 justify-self-center w-[calc(50%-0.25rem)]' : ''
+                } ${selected ? 'border-prun-yellow' : 'border-apxm-accent'}`}
+                style={{ backgroundColor: toCssHex(tokens.bg) }}
+              >
+                <span
+                  className="text-xs font-semibold"
+                  style={{ color: selected ? toCssHex(tokens.highlight) : toCssHex(tokens.text) }}
+                >
+                  {selected ? '✓ ' : ''}{preset.name}
+                </span>
+                {/* Authentic per-preset swatches (inline styles, not theme tokens) */}
+                <span className="flex gap-1">
+                  {[tokens.highlight, tokens.statusOk, tokens.statusWarning, tokens.statusCritical].map(
+                    (c, i) => (
+                      <span
+                        key={i}
+                        className="inline-block h-3 w-3 rounded-full"
+                        style={{ backgroundColor: toCssHex(c) }}
+                      />
+                    )
+                  )}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </Panel>
 
       {/* Material Theme Section */}
-      <Card>
-        <h2 className="text-prun-yellow text-sm font-semibold mb-3">Material Theme</h2>
+      <Panel title="Material Theme">
 
         <div className="space-y-3">
           <div className="flex gap-2">
-            <button
-              onClick={() => setMaterialTheme('rprun')}
-              className={`flex-1 min-h-touch px-4 py-2 text-sm rounded font-semibold ${
-                materialTheme === 'rprun'
-                  ? 'bg-prun-yellow text-apxm-bg'
-                  : 'border border-apxm-accent text-apxm-muted'
-              }`}
-            >
-              rPrUn
-            </button>
-            <button
-              onClick={() => setMaterialTheme('prun')}
-              className={`flex-1 min-h-touch px-4 py-2 text-sm rounded font-semibold ${
-                materialTheme === 'prun'
-                  ? 'bg-prun-yellow text-apxm-bg'
-                  : 'border border-apxm-accent text-apxm-muted'
-              }`}
-            >
-              PrUn
-            </button>
+            {materialThemeOptions.map((option) => (
+              <button
+                key={option.id}
+                onClick={() => setMaterialTheme(option.id)}
+                className={`flex-1 min-h-touch px-4 py-2 ${btnSegment(materialTheme === option.id)}`}
+              >
+                {option.label}
+              </button>
+            ))}
           </div>
 
           {/* Preview tiles */}
@@ -427,64 +766,10 @@ export function SettingsView() {
             <MaterialTile ticker="SAR" category="electronic-devices" size="sm" />
           </div>
         </div>
-      </Card>
+      </Panel>
 
-      {/* Debug — temporary Stage 2 buffer navigator test, remove before shipping */}
-      <Card>
-        <h2 className="text-prun-yellow text-sm font-semibold mb-1">Debug</h2>
-        <p className="text-xs text-apxm-muted mb-3">
-          Mobile buffer navigator test. Use a form-bearing command (e.g. MTRA) — a
-          display-only buffer has no form and the open will time out.
-        </p>
-
-        <div className="space-y-3">
-          <div>
-            <label className="block text-apxm-muted text-xs mb-1">Buffer command</label>
-            <input
-              type="text"
-              value={debugCommand}
-              onChange={(e) => setDebugCommand(e.target.value)}
-              placeholder="MTRA"
-              className="w-full min-h-touch px-3 py-2 text-sm bg-apxm-bg border border-apxm-accent rounded text-apxm-text placeholder:text-apxm-muted/50 outline-none focus:border-prun-yellow font-mono"
-            />
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              onClick={handleDebugOpen}
-              disabled={debugBusy || debugCommand.trim() === ''}
-              className="flex-1 min-h-touch px-4 py-2 text-sm rounded border border-prun-yellow text-prun-yellow font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Open Buffer
-            </button>
-            <button
-              onClick={handleDebugClose}
-              disabled={debugBusy}
-              className="flex-1 min-h-touch px-4 py-2 text-sm rounded border border-apxm-accent text-apxm-muted font-semibold hover:border-prun-yellow hover:text-prun-yellow disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Close Buffer
-            </button>
-          </div>
-
-          {debugStatus && <p className="text-xs text-apxm-text">{debugStatus}</p>}
-
-          {sortedRepair.length > 0 && (
-            <div>
-              <p className="text-xs text-apxm-muted mb-1">Repair age — oldest repairable building per base</p>
-              <div className="space-y-0.5">
-                {sortedRepair.map((entry) => (
-                  <div key={entry.siteId} className="flex justify-between text-xs font-mono">
-                    <span className="text-apxm-text">{entry.name}</span>
-                    <span className="text-apxm-muted">{entry.ageDays.toFixed(1)}d</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </Card>
-
-      <p className="text-xs text-apxm-muted text-center pb-2">{BUILD_VERSION}</p>
+      {__DEV__ && <DevRefreshModePane />}
+      {__DEV__ && <DevBufferCardsPane />}
     </div>
   );
 }

@@ -5,17 +5,17 @@ import {
   calculateProductionRates,
   calculateWorkforceConsumption,
   getInventoryFromStores,
-  getInTransitShipCargo,
   classifyBurnType,
-  classifyBurnStatus,
   classifyUrgency,
   calculateNeed,
   getSiteNameFromAddress,
   findMostUrgent,
   calculateSiteBurn,
   calculateAllBurns,
+  aggregateEmpireBurn,
   type BurnRate,
   type BurnThresholds,
+  type SiteBurnSummary,
 } from '../burn';
 import { useSettingsStore } from '../../stores/settings';
 import { useSitesStore } from '../../stores/entities/sites';
@@ -35,13 +35,15 @@ import {
   createStoreItem,
   createAddress,
   createTestSite,
-  createTestShip,
-  createTestFlight,
+  createTimeSpan,
   resetIdCounter,
   createStorageWithItems,
   createOrderWithIO,
   createDateTime,
+  createTestShip,
+  createTestFlight,
 } from '../../__tests__/fixtures/factories';
+import { createEmpireFixture } from '../../__tests__/fixtures/empire';
 import type { WorkforceEntity } from '../../stores/entities/workforce';
 
 const MS_PER_DAY = 86400000;
@@ -248,27 +250,6 @@ describe('burn.ts', () => {
       expect(rates.get('RAT')?.output).toBe(15); // 10 + 5
     });
 
-    it('preserves material name', () => {
-      const order = createOrderWithIO(
-        [{ ticker: 'H2O', name: 'Water', amount: 4 }],
-        [{ ticker: 'RAT', name: 'Basic Rations', amount: 10 }],
-        MS_PER_DAY
-      );
-      const line = createTestProductionLine({ orders: [order] });
-
-      const rates = calculateProductionRates([line]);
-
-      expect(rates.get('H2O')?.name).toBe('Water');
-      expect(rates.get('RAT')?.name).toBe('Basic Rations');
-    });
-  });
-
-  describe('calculateWorkforceConsumption', () => {
-    it('returns empty map for no workforces', () => {
-      const rates = calculateWorkforceConsumption([]);
-      expect(rates.size).toBe(0);
-    });
-
     it('calculates consumption from single workforce tier', () => {
       const workforce = createWorkforce({
         needs: [
@@ -287,6 +268,24 @@ describe('burn.ts', () => {
 
       expect(rates.get('RAT')?.consumption).toBe(4);
       expect(rates.get('DW')?.consumption).toBe(5);
+    });
+
+    it('ignores a one-pop tier, which the game reports but does not feed', () => {
+      const bugged = createWorkforce({
+        population: 1,
+        needs: [createNeed({ material: createMaterial({ ticker: 'RAT' }), unitsPerInterval: 4 })],
+      });
+
+      expect(calculateWorkforceConsumption([bugged]).has('RAT')).toBe(false);
+    });
+
+    it('ignores homeless pops (capacity 0) after housing was demolished', () => {
+      const homeless = createWorkforce({
+        capacity: 0,
+        needs: [createNeed({ material: createMaterial({ ticker: 'RAT' }), unitsPerInterval: 4 })],
+      });
+
+      expect(calculateWorkforceConsumption([homeless]).has('RAT')).toBe(false);
     });
 
     it('accumulates consumption from multiple tiers', () => {
@@ -318,7 +317,7 @@ describe('burn.ts', () => {
       const pioneers = createWorkforce({
         needs: [
           createNeed({
-            material: createMaterial({ ticker: 'DW', name: 'Drinking Water' }),
+            material: createMaterial({ ticker: 'DW', name: 'drinkingWater' }),
             unitsPerInterval: 5,
           }),
         ],
@@ -326,7 +325,7 @@ describe('burn.ts', () => {
       const settlers = createWorkforce({
         needs: [
           createNeed({
-            material: createMaterial({ ticker: 'DW', name: 'Drinking Water' }),
+            material: createMaterial({ ticker: 'DW', name: 'drinkingWater' }),
             unitsPerInterval: 8,
           }),
         ],
@@ -335,7 +334,6 @@ describe('burn.ts', () => {
       const rates = calculateWorkforceConsumption([pioneers, settlers]);
 
       expect(rates.get('DW')?.consumption).toBe(13);
-      expect(rates.get('DW')?.name).toBe('Drinking Water');
     });
   });
 
@@ -516,7 +514,7 @@ describe('burn.ts', () => {
       expect(getSiteNameFromAddress(address)).toBe('MONT');
     });
 
-    it('uses station when no planet', () => {
+    it('uses the station CX code (naturalId) when no planet', () => {
       const address: PrunApi.Address = {
         lines: [
           {
@@ -525,7 +523,7 @@ describe('burn.ts', () => {
           },
         ],
       };
-      expect(getSiteNameFromAddress(address)).toBe('Station Alpha');
+      expect(getSiteNameFromAddress(address)).toBe('STN');
     });
 
     it('returns Unknown for empty address', () => {
@@ -549,6 +547,7 @@ describe('burn.ts', () => {
           productionOutput: 10,
           workforceConsumption: 5,
           inventoryAmount: 100,
+          inboundAmount: 0,
           daysRemaining: Infinity,
           need: 0,
           urgency: 'surplus',
@@ -567,6 +566,7 @@ describe('burn.ts', () => {
           productionOutput: 0,
           workforceConsumption: 0,
           inventoryAmount: 50,
+          inboundAmount: 0,
           daysRemaining: 10,
           need: 0,
           urgency: 'ok',
@@ -579,6 +579,7 @@ describe('burn.ts', () => {
           productionOutput: 0,
           workforceConsumption: 10,
           inventoryAmount: 20,
+          inboundAmount: 0,
           daysRemaining: 2,
           need: 30,
           urgency: 'critical',
@@ -599,6 +600,7 @@ describe('burn.ts', () => {
           productionOutput: 0,
           workforceConsumption: 10,
           inventoryAmount: 50,
+          inboundAmount: 0,
           daysRemaining: 5,
           need: 0,
           urgency: 'warning',
@@ -611,6 +613,7 @@ describe('burn.ts', () => {
           productionOutput: 0,
           workforceConsumption: 0,
           inventoryAmount: 50,
+          inboundAmount: 0,
           daysRemaining: 5,
           need: 0,
           urgency: 'warning',
@@ -659,37 +662,6 @@ describe('burn.ts', () => {
       const ratRate = rates.get('RAT');
       expect(ratRate?.consumption).toBe(0);
       expect(Number.isFinite(ratRate?.consumption)).toBe(true);
-    });
-
-    it('handles zero inventory for consumed material (returns 0, not NaN)', () => {
-      // When inventory is 0 and consuming, daysRemaining should be 0
-      const workforce = createWorkforce({
-        needs: [
-          createNeed({
-            material: createMaterial({ ticker: 'RAT' }),
-            unitsPerInterval: 10,
-          }),
-        ],
-      });
-
-      const wfRates = calculateWorkforceConsumption([workforce]);
-      const inventory = new Map<string, number>();
-      // No RAT in inventory
-
-      const consumption = wfRates.get('RAT')?.consumption ?? 0;
-      const dailyAmount = -consumption;
-      const inventoryAmount = inventory.get('RAT') ?? 0;
-
-      // Replicate daysRemaining calculation from calculateSiteBurn
-      const daysRemaining =
-        dailyAmount >= 0
-          ? Infinity
-          : inventoryAmount === 0
-            ? 0
-            : inventoryAmount / Math.abs(dailyAmount);
-
-      expect(Number.isNaN(daysRemaining)).toBe(false);
-      expect(daysRemaining).toBe(0);
     });
 
     it('all burn calculations return finite or Infinity daysRemaining, never NaN', () => {
@@ -743,6 +715,32 @@ describe('burn.ts', () => {
         address: createAddress({ planetName: 'Montem' }),
       });
       useSitesStore.getState().setOne(site);
+    });
+
+    it('counts the workforce remaining allocation as inventory (#102)', () => {
+      // Amethyst b WS as observed: store 0, allocation 0.59, burn 0.01/d.
+      // Store-only maths says 0d (false RED); the allocation is real stock.
+      useWorkforceStore.getState().setOne({
+        siteId,
+        address: createAddress({ planetName: 'Montem' }),
+        workforces: [
+          createWorkforce({
+            level: 'PIONEER',
+            needs: [
+              createNeed({
+                material: createMaterial({ ticker: 'WS' }),
+                unitsPerInterval: 0.01,
+                remainingAllocation: 0.59,
+              }),
+            ],
+          }),
+        ],
+      });
+      useStorageStore.getState().setOne(createStorageWithItems(siteId, [{ ticker: 'WS', amount: 0 }]));
+
+      const ws = calculateSiteBurn(siteId).burns.find((b) => b.materialTicker === 'WS');
+      expect(ws?.inventoryAmount).toBeCloseTo(0.59);
+      expect(ws?.daysRemaining).toBeCloseTo(59);
     });
 
     it('calculates pioneers-only consumption correctly', () => {
@@ -975,6 +973,39 @@ describe('burn.ts', () => {
       const lseBurn = result.burns.find((b) => b.materialTicker === 'LSE');
       expect(lseBurn?.daysRemaining).toBe(Infinity);
       expect(lseBurn?.urgency).toBe('surplus');
+    });
+
+    it('treats a near-balanced net rate as balanced at the site level (NET_RATE_EPSILON)', () => {
+      // The empire path already covers the epsilon; the site path must stay
+      // covered independently in case the shared buildBurnRate helper is ever
+      // split per-path (see issue #31).
+      // One order, capacity 1, 1-day duration: output 10/day, input 10.0005/day
+      // of the same ticker → net = 10 - 10.0005 = -0.0005/day. That is inside
+      // NET_RATE_EPSILON (0.001), so it is floating-point noise from a balanced
+      // chain, not real consumption.
+      const order = createOrderWithIO(
+        [{ ticker: 'RAT', amount: 10.0005 }],
+        [{ ticker: 'RAT', amount: 10 }],
+        MS_PER_DAY
+      );
+      const prodLine = createTestProductionLine({
+        siteId,
+        orders: [order],
+        capacity: 1,
+      });
+      useProductionStore.getState().setOne(prodLine);
+
+      const store = createStorageWithItems(siteId, [{ ticker: 'RAT', amount: 50 }]);
+      useStorageStore.getState().setOne(store);
+
+      const result = calculateSiteBurn(siteId);
+
+      const ratBurn = result.burns.find((b) => b.materialTicker === 'RAT');
+      // Without the epsilon this would read 50 / 0.0005 = 100,000 days — a
+      // nonsense countdown. Balanced reads the same as an exact zero.
+      expect(ratBurn?.daysRemaining).toBe(Infinity);
+      expect(ratBurn?.urgency).toBe('surplus');
+      expect(ratBurn?.dailyAmount).toBe(0);
     });
 
     it('handles empty production queue (no contribution)', () => {
@@ -1308,248 +1339,6 @@ describe('burn.ts', () => {
     });
   });
 
-  describe('getInTransitShipCargo', () => {
-    it('returns empty map when no ships exist', () => {
-      const address = createAddress({ planetName: 'Montem' });
-      expect(getInTransitShipCargo(address).size).toBe(0);
-    });
-
-    it('returns empty map when ship has no active flight (docked)', () => {
-      const ship = createTestShip({ flightId: null });
-      useShipsStore.getState().setOne(ship);
-
-      const address = createAddress({ planetName: 'Montem' });
-      expect(getInTransitShipCargo(address).size).toBe(0);
-    });
-
-    it('returns empty map when ship is flying to a different planet', () => {
-      const ship = createTestShip({ flightId: 'flight-1' });
-      const flight = createTestFlight({
-        id: 'flight-1',
-        shipId: ship.id,
-        destination: createAddress({ planetName: 'Promitor' }),
-      });
-      const shipStore = createTestStorage({
-        id: ship.idShipStore,
-        addressableId: ship.id,
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 100 }) })],
-      });
-      useShipsStore.getState().setOne(ship);
-      useFlightsStore.getState().setOne(flight);
-      useStorageStore.getState().setOne(shipStore);
-
-      const montemAddress = createAddress({ planetName: 'Montem' });
-      expect(getInTransitShipCargo(montemAddress).size).toBe(0);
-    });
-
-    it('returns cargo from ship flying to matching planet', () => {
-      const ship = createTestShip({ flightId: 'flight-1' });
-      const flight = createTestFlight({
-        id: 'flight-1',
-        shipId: ship.id,
-        destination: createAddress({ planetName: 'Montem' }),
-      });
-      const shipStore = createTestStorage({
-        id: ship.idShipStore,
-        addressableId: ship.id,
-        type: 'SHIP_STORE',
-        items: [
-          createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 100 }) }),
-          createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'DW' }), amount: 50 }) }),
-        ],
-      });
-      useShipsStore.getState().setOne(ship);
-      useFlightsStore.getState().setOne(flight);
-      useStorageStore.getState().setOne(shipStore);
-
-      const cargo = getInTransitShipCargo(createAddress({ planetName: 'Montem' }));
-      expect(cargo.get('RAT')).toBe(100);
-      expect(cargo.get('DW')).toBe(50);
-    });
-
-    it('accumulates cargo from multiple ships en route to same planet', () => {
-      const ship1 = createTestShip({ id: 'ship-1', flightId: 'flight-1' });
-      const ship2 = createTestShip({ id: 'ship-2', flightId: 'flight-2' });
-      const flight1 = createTestFlight({ id: 'flight-1', shipId: 'ship-1', destination: createAddress({ planetName: 'Montem' }) });
-      const flight2 = createTestFlight({ id: 'flight-2', shipId: 'ship-2', destination: createAddress({ planetName: 'Montem' }) });
-      const store1 = createTestStorage({
-        id: ship1.idShipStore,
-        addressableId: 'ship-1',
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 80 }) })],
-      });
-      const store2 = createTestStorage({
-        id: ship2.idShipStore,
-        addressableId: 'ship-2',
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 60 }) })],
-      });
-      useShipsStore.getState().setAll([ship1, ship2]);
-      useFlightsStore.getState().setAll([flight1, flight2]);
-      useStorageStore.getState().setAll([store1, store2]);
-
-      const cargo = getInTransitShipCargo(createAddress({ planetName: 'Montem' }));
-      expect(cargo.get('RAT')).toBe(140); // 80 + 60
-    });
-
-    it('only counts ship flying to site planet, not ship flying elsewhere', () => {
-      const ship1 = createTestShip({ id: 'ship-1', flightId: 'flight-1' });
-      const ship2 = createTestShip({ id: 'ship-2', flightId: 'flight-2' });
-      const flight1 = createTestFlight({ id: 'flight-1', shipId: 'ship-1', destination: createAddress({ planetName: 'Montem' }) });
-      const flight2 = createTestFlight({ id: 'flight-2', shipId: 'ship-2', destination: createAddress({ planetName: 'Promitor' }) });
-      const store1 = createTestStorage({
-        id: ship1.idShipStore,
-        addressableId: 'ship-1',
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 100 }) })],
-      });
-      const store2 = createTestStorage({
-        id: ship2.idShipStore,
-        addressableId: 'ship-2',
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 999 }) })],
-      });
-      useShipsStore.getState().setAll([ship1, ship2]);
-      useFlightsStore.getState().setAll([flight1, flight2]);
-      useStorageStore.getState().setAll([store1, store2]);
-
-      const cargo = getInTransitShipCargo(createAddress({ planetName: 'Montem' }));
-      expect(cargo.get('RAT')).toBe(100); // only ship-1
-    });
-
-    it('returns empty map when site address has no planet', () => {
-      const stationAddress = { lines: [{ type: 'STATION' as const, entity: { id: 's1', naturalId: 'CX', name: 'Commodity Exchange' } }] };
-      expect(getInTransitShipCargo(stationAddress).size).toBe(0);
-    });
-  });
-
-  describe('calculateSiteBurn (ship cargo integration)', () => {
-    const siteId = 'test-site';
-
-    beforeEach(() => {
-      const site = createTestSite({
-        siteId,
-        address: createAddress({ planetName: 'Montem' }),
-      });
-      useSitesStore.getState().setOne(site);
-    });
-
-    it('includes in-transit ship cargo in inventory and extends burn days', () => {
-      const workforce: WorkforceEntity = {
-        siteId,
-        address: createAddress({ planetName: 'Montem' }),
-        workforces: [
-          createWorkforce({
-            needs: [
-              createNeed({ material: createMaterial({ ticker: 'RAT' }), unitsPerInterval: 10 }),
-            ],
-          }),
-        ],
-      };
-      useWorkforceStore.getState().setOne(workforce);
-
-      // Base store: 20 RAT → 2 days at 10/day
-      const baseStore = createStorageWithItems(siteId, [{ ticker: 'RAT', amount: 20 }]);
-      useStorageStore.getState().setOne(baseStore);
-
-      // Ship en route to Montem with 80 RAT → adds 8 more days (total 10)
-      const ship = createTestShip({ flightId: 'flight-1' });
-      const flight = createTestFlight({
-        id: 'flight-1',
-        shipId: ship.id,
-        destination: createAddress({ planetName: 'Montem' }),
-      });
-      const shipStore = createTestStorage({
-        id: ship.idShipStore,
-        addressableId: ship.id,
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 80 }) })],
-      });
-      useShipsStore.getState().setOne(ship);
-      useFlightsStore.getState().setOne(flight);
-      useStorageStore.getState().setOne(shipStore);
-
-      const result = calculateSiteBurn(siteId);
-      const ratBurn = result.burns.find((b) => b.materialTicker === 'RAT');
-      expect(ratBurn?.inventoryAmount).toBe(100); // 20 + 80
-      expect(ratBurn?.daysRemaining).toBe(10);    // 100 / 10
-    });
-
-    it('does not include cargo from ship flying to a different planet', () => {
-      const workforce: WorkforceEntity = {
-        siteId,
-        address: createAddress({ planetName: 'Montem' }),
-        workforces: [
-          createWorkforce({
-            needs: [
-              createNeed({ material: createMaterial({ ticker: 'RAT' }), unitsPerInterval: 10 }),
-            ],
-          }),
-        ],
-      };
-      useWorkforceStore.getState().setOne(workforce);
-
-      const baseStore = createStorageWithItems(siteId, [{ ticker: 'RAT', amount: 20 }]);
-      useStorageStore.getState().setOne(baseStore);
-
-      // Ship flying to Promitor, not Montem
-      const ship = createTestShip({ flightId: 'flight-1' });
-      const flight = createTestFlight({
-        id: 'flight-1',
-        shipId: ship.id,
-        destination: createAddress({ planetName: 'Promitor' }),
-      });
-      const shipStore = createTestStorage({
-        id: ship.idShipStore,
-        addressableId: ship.id,
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 500 }) })],
-      });
-      useShipsStore.getState().setOne(ship);
-      useFlightsStore.getState().setOne(flight);
-      useStorageStore.getState().setOne(shipStore);
-
-      const result = calculateSiteBurn(siteId);
-      const ratBurn = result.burns.find((b) => b.materialTicker === 'RAT');
-      expect(ratBurn?.inventoryAmount).toBe(20); // only base store
-      expect(ratBurn?.daysRemaining).toBe(2);
-    });
-
-    it('does not include cargo from docked ship (no flightId)', () => {
-      const workforce: WorkforceEntity = {
-        siteId,
-        address: createAddress({ planetName: 'Montem' }),
-        workforces: [
-          createWorkforce({
-            needs: [
-              createNeed({ material: createMaterial({ ticker: 'RAT' }), unitsPerInterval: 10 }),
-            ],
-          }),
-        ],
-      };
-      useWorkforceStore.getState().setOne(workforce);
-
-      const baseStore = createStorageWithItems(siteId, [{ ticker: 'RAT', amount: 20 }]);
-      useStorageStore.getState().setOne(baseStore);
-
-      // Ship docked at Montem (flightId null)
-      const ship = createTestShip({ flightId: null });
-      const shipStore = createTestStorage({
-        id: ship.idShipStore,
-        addressableId: ship.id,
-        type: 'SHIP_STORE',
-        items: [createStoreItem({ quantity: createMaterialAmountValue({ material: createMaterial({ ticker: 'RAT' }), amount: 500 }) })],
-      });
-      useShipsStore.getState().setOne(ship);
-      useStorageStore.getState().setOne(shipStore);
-
-      const result = calculateSiteBurn(siteId);
-      const ratBurn = result.burns.find((b) => b.materialTicker === 'RAT');
-      expect(ratBurn?.inventoryAmount).toBe(20); // only base store
-    });
-  });
-
   describe('calculateAllBurns', () => {
     it('calculates burns for all sites', () => {
       const site1 = createTestSite({
@@ -1574,97 +1363,371 @@ describe('burn.ts', () => {
     });
   });
 
-  describe('classifyBurnStatus', () => {
+  describe('inbound ship cargo', () => {
+    const siteId = 'inbound-site';
+    const now = Date.now();
+    const HOUR = 3600000;
+
+    beforeEach(() => {
+      useSitesStore.getState().setOne(
+        createTestSite({ siteId, address: createAddress({ planetName: 'Montem' }) })
+      );
+      useWorkforceStore.getState().setOne({
+        siteId,
+        address: createAddress({ planetName: 'Montem' }),
+        workforces: [
+          createWorkforce({
+            level: 'PIONEER',
+            needs: [
+              createNeed({
+                material: createMaterial({ ticker: 'RAT' }),
+                unitsPerInterval: 10,
+                remainingAllocation: 5,
+              }),
+            ],
+          }),
+        ],
+      });
+      useStorageStore.getState().setOne(createStorageWithItems(siteId, [{ ticker: 'RAT', amount: 20 }]));
+    });
+
+    /** Seeds a ship carrying `amount` RAT; flight overrides decide whether it is inbound. */
+    function seedShip(
+      amount: number,
+      flight: Partial<PrunApi.Flight> | null,
+      planetName = 'Montem'
+    ): void {
+      const shipStore = createStorageWithItems('ship', [{ ticker: 'RAT', amount }], 'SHIP_STORE');
+      useStorageStore.getState().setOne(shipStore);
+      const ship = createTestShip({ idShipStore: shipStore.id });
+      if (flight) {
+        const f = createTestFlight({
+          shipId: ship.id,
+          destination: createAddress({ planetName }),
+          arrival: createDateTime(now + HOUR),
+          ...flight,
+        });
+        useFlightsStore.getState().setOne(f);
+        ship.flightId = f.id;
+      }
+      useShipsStore.getState().setOne(ship);
+    }
+
+    const rat = () => calculateSiteBurn(siteId).burns.find((b) => b.materialTicker === 'RAT');
+
+    it('counts cargo on a ship flying to the base planet; days use store + allocation + inbound', () => {
+      seedShip(50, {});
+
+      expect(rat()?.inboundAmount).toBe(50);
+      expect(rat()?.inventoryAmount).toBe(75);
+      expect(rat()?.daysRemaining).toBeCloseTo(7.5);
+      expect(calculateSiteBurn(siteId).hasInboundShips).toBe(true);
+    });
+
+    it('raises need only by what the ship does not already cover', () => {
+      const without = rat()?.need ?? 0;
+      seedShip(50, {});
+      expect(rat()?.need).toBeCloseTo(without - 50);
+    });
+
+    it('ignores a ship heading to a different planet', () => {
+      seedShip(50, {}, 'Promitor');
+      expect(rat()?.inboundAmount).toBe(0);
+      expect(calculateSiteBurn(siteId).hasInboundShips).toBe(false);
+    });
+
+    it('ignores a flight whose arrival has passed, even if the ship still references it', () => {
+      seedShip(50, { arrival: createDateTime(now - 1) });
+      expect(rat()?.inboundAmount).toBe(0);
+      expect(calculateSiteBurn(siteId).hasInboundShips).toBe(false);
+    });
+
+    it('ignores a ship with no flightId', () => {
+      seedShip(50, null);
+      expect(rat()?.inboundAmount).toBe(0);
+    });
+
+    it('ignores a ship whose flight is missing from the flights store', () => {
+      seedShip(50, {});
+      useFlightsStore.getState().clear();
+      expect(rat()?.inboundAmount).toBe(0);
+      expect(calculateSiteBurn(siteId).hasInboundShips).toBe(false);
+    });
+
+    it('excluded site: inbound is 0 and days ignore the cargo, but hasInboundShips stays true', () => {
+      seedShip(50, {});
+      useSettingsStore.getState().toggleExcludeInbound(siteId);
+
+      const summary = calculateSiteBurn(siteId);
+      const burn = summary.burns.find((b) => b.materialTicker === 'RAT');
+      expect(burn?.inboundAmount).toBe(0);
+      expect(burn?.inventoryAmount).toBe(25);
+      expect(burn?.daysRemaining).toBeCloseTo(2.5);
+      expect(summary.hasInboundShips).toBe(true);
+    });
+
+    it('toggleExcludeInbound adds then removes the site id', () => {
+      useSettingsStore.getState().toggleExcludeInbound(siteId);
+      expect(useSettingsStore.getState().excludeInboundSiteIds).toEqual([siteId]);
+      useSettingsStore.getState().toggleExcludeInbound(siteId);
+      expect(useSettingsStore.getState().excludeInboundSiteIds).toEqual([]);
+    });
+  });
+
+  describe('aggregateEmpireBurn', () => {
     const thresholds: BurnThresholds = { critical: 3, warning: 5, resupply: 30 };
 
-    it('returns unknown when no consuming burns', () => {
-      const result = classifyBurnStatus([], thresholds);
-      expect(result).toEqual({ burnStatus: 'unknown', lowestBurnDays: null });
-    });
+    /**
+     * Aggregation reads only the component fields (rates, inventory, name)
+     * and recomputes the derived ones, so fixtures only set components.
+     */
+    function makeRate(
+      overrides: Partial<BurnRate> & { materialTicker: string }
+    ): BurnRate {
+      return {
+        dailyAmount: 0,
+        type: 'workforce',
+        productionInput: 0,
+        productionOutput: 0,
+        workforceConsumption: 0,
+        inventoryAmount: 0,
+        inboundAmount: 0,
+        daysRemaining: Infinity,
+        need: 0,
+        urgency: 'ok',
+        ...overrides,
+      };
+    }
 
-    it('returns unknown when only output burns', () => {
-      const result = classifyBurnStatus(
-        [{ type: 'output', daysRemaining: 10 }],
-        thresholds,
-      );
-      expect(result).toEqual({ burnStatus: 'unknown', lowestBurnDays: null });
-    });
+    function makeSummary(siteId: string, burns: BurnRate[]): SiteBurnSummary {
+      return {
+        siteId,
+        siteName: siteId,
+        burns,
+        mostUrgent: null,
+        hasInboundShips: false,
+        lastCalculated: 0,
+      };
+    }
 
-    it('returns ok with null days when all consuming burns are Infinity', () => {
-      const result = classifyBurnStatus(
+    it('sums inbound amounts across sites', () => {
+      const rows = aggregateEmpireBurn(
         [
-          { type: 'workforce', daysRemaining: Infinity },
-          { type: 'input', daysRemaining: Infinity },
+          makeSummary('a', [
+            makeRate({ materialTicker: 'DW', workforceConsumption: 2, inventoryAmount: 30, inboundAmount: 20 }),
+          ]),
+          makeSummary('b', [
+            makeRate({ materialTicker: 'DW', workforceConsumption: 1, inventoryAmount: 10, inboundAmount: 5 }),
+          ]),
         ],
-        thresholds,
+        thresholds
       );
-      expect(result).toEqual({ burnStatus: 'ok', lowestBurnDays: null });
+
+      expect(rows[0].inboundAmount).toBe(25);
+      expect(rows[0].inventoryAmount).toBe(40);
     });
 
-    it('returns critical when lowest days <= critical threshold', () => {
-      const result = classifyBurnStatus(
+    it('returns empty array for no sites', () => {
+      expect(aggregateEmpireBurn([], thresholds)).toEqual([]);
+    });
+
+    it('computes daysRemaining from summed inventory and rate, not averaged per-site days', () => {
+      // Site A: 10 DW at 2/d = 5 days. Site B: 100 DW at 1/d = 100 days.
+      // Empire: 110 DW at 3/d ≈ 36.67 days (an average would give 52.5).
+      const rows = aggregateEmpireBurn(
         [
-          { type: 'workforce', daysRemaining: 2 },
-          { type: 'input', daysRemaining: 10 },
+          makeSummary('a', [
+            makeRate({ materialTicker: 'DW', workforceConsumption: 2, inventoryAmount: 10 }),
+          ]),
+          makeSummary('b', [
+            makeRate({ materialTicker: 'DW', workforceConsumption: 1, inventoryAmount: 100 }),
+          ]),
         ],
-        thresholds,
+        thresholds
       );
-      expect(result).toEqual({ burnStatus: 'critical', lowestBurnDays: 2 });
+
+      expect(rows).toHaveLength(1);
+      const dw = rows[0];
+      expect(dw.materialTicker).toBe('DW');
+      expect(dw.dailyAmount).toBe(-3);
+      expect(dw.inventoryAmount).toBe(110);
+      expect(dw.daysRemaining).toBeCloseTo(110 / 3, 5);
+      expect(dw.urgency).toBe('ok');
     });
 
-    it('returns critical at exactly the critical threshold', () => {
-      const result = classifyBurnStatus(
-        [{ type: 'workforce', daysRemaining: 3 }],
-        thresholds,
-      );
-      expect(result).toEqual({ burnStatus: 'critical', lowestBurnDays: 3 });
-    });
-
-    it('returns warning when lowest days > critical but <= warning', () => {
-      const result = classifyBurnStatus(
-        [{ type: 'input', daysRemaining: 4 }],
-        thresholds,
-      );
-      expect(result).toEqual({ burnStatus: 'warning', lowestBurnDays: 4 });
-    });
-
-    it('returns warning at exactly the warning threshold', () => {
-      const result = classifyBurnStatus(
-        [{ type: 'workforce', daysRemaining: 5 }],
-        thresholds,
-      );
-      expect(result).toEqual({ burnStatus: 'warning', lowestBurnDays: 5 });
-    });
-
-    it('returns ok when lowest days > warning threshold', () => {
-      const result = classifyBurnStatus(
-        [{ type: 'workforce', daysRemaining: 6 }],
-        thresholds,
-      );
-      expect(result).toEqual({ burnStatus: 'ok', lowestBurnDays: 6 });
-    });
-
-    it('picks lowest across mixed workforce and input types', () => {
-      const result = classifyBurnStatus(
+    it('classifies a cross-site flow that nets to zero as surplus with no need', () => {
+      // Producer covers the consumer exactly — empire-wide, nothing to buy.
+      const rows = aggregateEmpireBurn(
         [
-          { type: 'workforce', daysRemaining: 10 },
-          { type: 'input', daysRemaining: 2 },
-          { type: 'output', daysRemaining: 1 }, // output ignored
+          makeSummary('producer', [
+            makeRate({ materialTicker: 'RAT', productionOutput: 10 }),
+          ]),
+          makeSummary('consumer', [
+            makeRate({ materialTicker: 'RAT', workforceConsumption: 10 }),
+          ]),
         ],
-        thresholds,
+        thresholds
       );
-      expect(result).toEqual({ burnStatus: 'critical', lowestBurnDays: 2 });
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].dailyAmount).toBe(0);
+      expect(rows[0].daysRemaining).toBe(Infinity);
+      expect(rows[0].urgency).toBe('surplus');
+      expect(rows[0].need).toBe(0);
     });
 
-    it('ignores output type when determining status', () => {
-      const result = classifyBurnStatus(
+    it('classifies a net-produced material as surplus (valid per-material at empire level)', () => {
+      const rows = aggregateEmpireBurn(
         [
-          { type: 'output', daysRemaining: 0 },
-          { type: 'workforce', daysRemaining: 10 },
+          makeSummary('producer', [
+            makeRate({ materialTicker: 'GRN', productionOutput: 10 }),
+          ]),
+          makeSummary('consumer', [
+            makeRate({ materialTicker: 'GRN', productionInput: 4 }),
+          ]),
         ],
-        thresholds,
+        thresholds
       );
-      expect(result).toEqual({ burnStatus: 'ok', lowestBurnDays: 10 });
+
+      expect(rows[0].dailyAmount).toBe(6);
+      expect(rows[0].urgency).toBe('surplus');
+    });
+
+    it('treats near-zero net rates as floating-point noise, the same as an exact zero', () => {
+      // Imbalance below NET_RATE_EPSILON is not consumption: no runout, no
+      // need, and INF (surplus) rather than GREEN in the BURN filter.
+      const rows = aggregateEmpireBurn(
+        [
+          makeSummary('producer', [
+            makeRate({ materialTicker: 'AL', productionOutput: 10 }),
+          ]),
+          makeSummary('consumer', [
+            makeRate({ materialTicker: 'AL', productionInput: 10.0005 }),
+          ]),
+        ],
+        thresholds
+      );
+
+      expect(rows[0].daysRemaining).toBe(Infinity);
+      expect(rows[0].urgency).toBe('surplus');
+    });
+
+    it('shows no need for a balanced material with no stock', () => {
+      // 1.1 * 3 is 3.3000000000000003, so net is -4.4e-16. With no stock to
+      // absorb it, that used to round up to a need of 1.
+      const rows = aggregateEmpireBurn(
+        [
+          makeSummary('a', [
+            makeRate({ materialTicker: 'AL', productionInput: 1.1 * 3, productionOutput: 3.3 }),
+          ]),
+        ],
+        thresholds
+      );
+
+      expect(rows[0].dailyAmount).toBe(0);
+      expect(rows[0].need).toBe(0);
+    });
+
+    it('recomputes need at empire level: a producing site offsets consumers', () => {
+      // Site A consumes 2/d with nothing stocked → site-level need is 60
+      // (30-day resupply). Site B produces 1/d. Empire net is only -1/d,
+      // so the empire need is 30 — less than the per-site sum.
+      const rows = aggregateEmpireBurn(
+        [
+          makeSummary('a', [
+            makeRate({ materialTicker: 'COF', workforceConsumption: 2, need: 60 }),
+          ]),
+          makeSummary('b', [
+            makeRate({ materialTicker: 'COF', productionOutput: 1 }),
+          ]),
+        ],
+        thresholds
+      );
+
+      expect(rows[0].dailyAmount).toBe(-1);
+      expect(rows[0].need).toBe(30);
+    });
+
+    it('classifies type from aggregated sums', () => {
+      const rows = aggregateEmpireBurn(
+        [
+          makeSummary('a', [
+            makeRate({ materialTicker: 'RAT', productionOutput: 5 }),
+            makeRate({ materialTicker: 'H2O', productionInput: 3 }),
+          ]),
+          makeSummary('b', [
+            makeRate({ materialTicker: 'RAT', workforceConsumption: 2 }),
+            makeRate({ materialTicker: 'H2O', workforceConsumption: 2 }),
+          ]),
+        ],
+        thresholds
+      );
+
+      const rat = rows.find((r) => r.materialTicker === 'RAT');
+      const h2o = rows.find((r) => r.materialTicker === 'H2O');
+      expect(rat?.type).toBe('output'); // net +3
+      expect(h2o?.type).toBe('input'); // net negative with production input
+    });
+
+    it('marks a consuming material with zero empire inventory as critical with 0 days', () => {
+      const rows = aggregateEmpireBurn(
+        [
+          makeSummary('a', [
+            makeRate({ materialTicker: 'DW', workforceConsumption: 4 }),
+          ]),
+        ],
+        thresholds
+      );
+
+      expect(rows[0].daysRemaining).toBe(0);
+      expect(rows[0].urgency).toBe('critical');
+      expect(rows[0].need).toBe(120); // 30 days × 4/d, nothing stocked
+    });
+
+    it('aggregates the empire fixture consistently with per-site results', () => {
+      const fixture = createEmpireFixture();
+      useSitesStore.getState().setAll(fixture.sites);
+      useStorageStore.getState().setAll(fixture.storages);
+      useWorkforceStore.getState().setAll(fixture.workforces);
+      useProductionStore.getState().setAll(fixture.productionLines);
+
+      const summaries = calculateAllBurns();
+      const rows = aggregateEmpireBurn(
+        summaries,
+        useSettingsStore.getState().burnThresholds
+      );
+
+      // DW is a workforce consumable on every base — the fixture must
+      // exercise true cross-site aggregation for it.
+      const dwSites = summaries.filter((s) =>
+        s.burns.some((b) => b.materialTicker === 'DW')
+      );
+      expect(dwSites.length).toBeGreaterThanOrEqual(2);
+
+      // Every empire row's components equal the sums of the per-site rows.
+      for (const row of rows) {
+        const siteRows = summaries.flatMap((s) =>
+          s.burns.filter((b) => b.materialTicker === row.materialTicker)
+        );
+        const sum = (pick: (b: BurnRate) => number) =>
+          siteRows.reduce((acc, b) => acc + pick(b), 0);
+
+        expect(row.workforceConsumption).toBeCloseTo(
+          sum((b) => b.workforceConsumption),
+          5
+        );
+        expect(row.productionInput).toBeCloseTo(sum((b) => b.productionInput), 5);
+        expect(row.productionOutput).toBeCloseTo(sum((b) => b.productionOutput), 5);
+        expect(row.inventoryAmount).toBeCloseTo(sum((b) => b.inventoryAmount), 5);
+      }
+
+      // And every material seen at any site appears exactly once.
+      const tickers = rows.map((r) => r.materialTicker);
+      expect(new Set(tickers).size).toBe(tickers.length);
+      const allSiteTickers = new Set(
+        summaries.flatMap((s) => s.burns.map((b) => b.materialTicker))
+      );
+      expect(new Set(tickers)).toEqual(allSiteTickers);
     });
   });
 });

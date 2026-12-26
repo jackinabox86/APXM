@@ -1,47 +1,48 @@
-export type BarColor = 'orange' | 'yellow' | 'blue';
+export type BarColor = 'cargo' | 'fuel-stl' | 'fuel-ftl';
 
 interface ProgressBarProps {
   current: number;
   max: number;
   color: BarColor;
+  /** Left label, e.g. "SF". Omit where the unit says enough. */
   label?: string;
+  /** Unit after the value, e.g. "t" or "m³". */
+  unit?: string;
+  /** Accessible name; defaults to the label. */
+  name?: string;
 }
 
 const colorStyles: Record<BarColor, string> = {
-  orange: 'bg-orange-500',
-  yellow: 'bg-yellow-500',
-  blue: 'bg-blue-500',
+  cargo: 'bg-bar-cargo',
+  'fuel-stl': 'bg-bar-fuel-stl',
+  'fuel-ftl': 'bg-bar-fuel-ftl',
 };
 
-/**
- * Compact progress bar for cargo and fuel displays.
- * Uses: Cargo (orange), SF/STL fuel (yellow), FF/FTL fuel (blue)
- */
-export function ProgressBar({ current, max, color, label }: ProgressBarProps) {
+/** Label, bar, then value on one line, compact enough for two side by side. */
+export function ProgressBar({ current, max, color, label, unit, name = label }: ProgressBarProps) {
   const percentage = max > 0 ? Math.min(100, (current / max) * 100) : 0;
+  const value = `${formatQty(current)}/${formatQty(max)}${unit ? ` ${unit}` : ''}`;
 
   return (
-    <div className="flex items-center gap-2">
-      {label && (
-        <span className="text-xs text-apxm-text/70 w-10 shrink-0">{label}</span>
-      )}
-      <div className="flex-1" />
-      <div className="w-20 h-2 bg-apxm-bg rounded-sm overflow-hidden shrink-0">
+    <div
+      role="img"
+      aria-label={`${name}: ${value}`}
+      className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs text-apxm-text/70"
+    >
+      {label && <span>{label}</span>}
+      <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-sm bg-apxm-surface">
         <div
-          className={`h-full ${colorStyles[color]} transition-all`}
+          className={`h-full ${colorStyles[color]} transition-all motion-reduce:transition-none`}
           style={{ width: `${percentage}%` }}
         />
       </div>
-      <span className="text-xs text-apxm-text/70 font-mono shrink-0 w-20 text-right">
-        {formatNumber(current)} / {formatNumber(max)}
-      </span>
+      <span className="font-mono tabular-nums">{value}</span>
     </div>
   );
 }
 
-function formatNumber(n: number): string {
-  if (n >= 1000) {
-    return `${(n / 1000).toFixed(1)}k`;
-  }
-  return n.toLocaleString();
+/** Compact quantity: k-suffix from 1000, at most one decimal and never a ".0". */
+export function formatQty(n: number): string {
+  const rounded = Number(n.toFixed(1));
+  return rounded >= 1000 ? `${Number((rounded / 1000).toFixed(1))}k` : `${rounded}`;
 }

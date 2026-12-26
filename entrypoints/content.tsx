@@ -9,18 +9,15 @@ import { useConnectionStore } from '../stores/connection';
 import { useSettingsStore, waitForSettingsHydration } from '../stores/settings';
 import { initMessageHandlers, processMessage } from '../stores/message-handlers';
 import { beginEntityBatch, endEntityBatch } from '../stores/entities';
-import { populateStoresFromFio } from '../lib/fio';
+import { populateStoresFromFio, ensureReferenceData } from '../lib/fio';
 import { rehydrateAllStores } from '../stores/cache';
 import { warn, error as logError } from '../lib/debug/logger';
 import { isDebugEnabled, createOverlay, markStep, markFailed, pollForAttribute, ensureDiagnosticsVisible } from '../lib/diagnostics';
 import { initRefreshMode, isAutoRefreshEnabled } from '../lib/buffer-refresh';
-import { executeBatchRefresh } from '../lib/buffer-refresh';
-import { initDesktopBridge } from '../lib/desktop-bridge';
-import { initApxmButton } from '../lib/apxm-button';
-import { initRprunDetection } from '../lib/rprun-detect';
+import { startAutoRefresh } from '../lib/buffer-refresh';
 import { useSitesStore } from '../stores/entities';
-import { useSiteSourceStore } from '../stores/site-data-sources';
-import { useAlertsStore } from '../stores/entities';
+import { applyTheme } from '../lib/theme';
+import { startSessionStalenessMonitor } from '../lib/session-staleness';
 import '../assets/styles.css';
 
 export default defineContentScript({
@@ -38,69 +35,62 @@ export default defineContentScript({
       }
     });
 
-    // Block APEX's scripts immediately so the WebSocket proxy can be installed
-    // before APEX's bundle executes. On desktop with a cached bundle this
-    // races against ws-interceptor.js, which is an async injected script.
-    // Running the blocker here (synchronous, document_start, isolated-world
-    // MutationObserver on the shared DOM) wins that race reliably.
-    installScriptBlocker();
-
-    // Install the WebSocket proxy synchronously via an inline <script> element
-    // before any page scripts run. Using a plain JS constructor (not Firefox's
-    // exportFunction) makes the proxy compatible with extensions like
-    // refined-prun that wrap window.WebSocket with Proxy + Reflect.construct.
-    // Works on all platforms (Chrome, Firefox, Orion).
-    const inlineProxyInstalled = installInlineProxy();
-    console.log(`[APXM:content] inline proxy: ${inlineProxyInstalled ? 'installed' : 'FAILED — will rely on ws-interceptor.js'}`);
-
-    // Desktop detection — on desktop without ?apxm_force, run data pipeline
-    // and bridge but skip the mobile UI overlay.
-    const isMobile = window.matchMedia('(pointer: coarse)').matches;
+    // APXM is a mobile-only overlay. On desktop it stays dormant so the native
+    // APEX client is left untouched — unless ?apxm_force is set for testing.
+    //
+    // Two touch signals, either is enough (#98): Android Firefox's "Desktop
+    // site" mode spoofs the viewport so far that `pointer: coarse` fails, yet
+    // PrUn only serves desktop APEX to that mode — so a guard on pointer style
+    // alone locks real phone users out. `navigator.maxTouchPoints` reports the
+    // hardware and survives the spoof.
+    const coarsePointer = window.matchMedia('(pointer: coarse)').matches;
+    const touchHardware = navigator.maxTouchPoints > 0;
+    const isMobile = coarsePointer || touchHardware;
     const forceEnabled = new URLSearchParams(window.location.search).has('apxm_force');
-    const isDesktopBridgeMode = !isMobile && !forceEnabled;
+    if (!isMobile && !forceEnabled) {
+      return;
+    }
+
+    // Hold APEX's scripts and swap in the WebSocket proxy before any page
+    // script runs. Doing both here, synchronously, beats a cached APEX bundle
+    // that would race the injected ws-interceptor.js. The inline proxy is a
+    // plain constructor, so Refined PrUn can wrap it. Chrome MV3's CSP refuses
+    // inline scripts; ws-interceptor.js then installs its own proxy.
+    installScriptBlocker();
+    const inlineProxyInstalled = installInlineProxy();
 
     const debug = isDebugEnabled();
 
     if (debug) {
       createOverlay();
-      markStep(1, 'ok', inlineProxyInstalled ? 'inline proxy ok' : 'inline proxy FAILED');
-      markStep(2, 'ok', isMobile ? 'mobile detected' : forceEnabled ? 'forced via ?apxm_force' : 'desktop bridge mode');
+      markStep(1, 'ok');
+      markStep(
+        2,
+        'ok',
+        coarsePointer ? 'coarse pointer' : touchHardware ? `touch points: ${navigator.maxTouchPoints}` : 'forced via ?apxm_force',
+      );
     }
 
-    // 3. Init message bridge — must be ready before the first WebSocket frame
-    //    arrives (the inline proxy can deliver messages before ws-interceptor.js
-    //    even loads).
+    // 3. Init message bridge. Before the interceptor: the inline proxy can
+    //    deliver frames before ws-interceptor.js has loaded.
     initMessageBridge();
+    if (debug) markStep(5, 'ok');
 
-    // 3b. Raw frame bridge for the inline proxy.
-    // The inline script (main world) can't import TypeScript — it posts raw
-    // WebSocket frame data here so the content-script world decodes it.
-    // ws-interceptor.js (which handles XHR polling) still uses the existing
-    // postMessage → initMessageBridge path for its messages.
-    let rawFrameCount = 0;
+    // The inline proxy can't import the decoder, so it posts raw frames and
+    // they are decoded here, then join the same subscribers.
     window.addEventListener('message', (event) => {
       if (event.source !== window) return;
-      const d = event.data as { ch?: unknown; d?: unknown; dir?: string; sz?: number } | null;
-      if (!d || d.ch !== RAW_FRAME_CHANNEL) return;
-      rawFrameCount++;
-      if (rawFrameCount === 1) {
-        console.log(`[APXM:content] first raw frame via inline proxy: dir=${d.dir} sz=${d.sz}`);
-      }
-      const raw = d.d;
-      const direction: 'inbound' | 'outbound' = d.dir === 'o' ? 'outbound' : 'inbound';
-      let text: string;
-      let size: number;
-      if (typeof raw === 'string') {
-        text = raw;
-        size = typeof d.sz === 'number' ? d.sz : raw.length;
-      } else if (raw instanceof ArrayBuffer) {
-        text = new TextDecoder().decode(raw);
-        size = typeof d.sz === 'number' ? d.sz : raw.byteLength;
-      } else {
-        console.warn(`[APXM:content] raw frame bridge: unexpected data type ${Object.prototype.toString.call(raw)}`);
-        return;
-      }
-      for (const msg of decodeFrame(text, direction, size)) {
+      const frame = event.data as { ch?: unknown; d?: unknown; dir?: string; sz?: number } | null;
+      if (!frame || frame.ch !== RAW_FRAME_CHANNEL) return;
+      const { d: raw, dir, sz } = frame;
+      const text =
+        typeof raw === 'string'
+          ? raw
+          : raw instanceof ArrayBuffer
+            ? new TextDecoder().decode(raw)
+            : null;
+      if (text === null) return;
+      for (const msg of decodeFrame(text, dir === 'o' ? 'outbound' : 'inbound', sz ?? text.length)) {
         dispatchMessage(msg);
       }
     });
@@ -173,37 +163,43 @@ export default defineContentScript({
       }
     });
 
-    // 1. Inject main-world interceptor (XHR proxy + WebSocket proxy if inline proxy failed)
+    // 5a. Inject the main-world interceptor (XHR proxy, page bridges, and the
+    //     WebSocket proxy where the inline one was refused).
     injectScript('/ws-interceptor.js', { keepInDom: true });
     if (debug) markStep(3, 'ok');
-    console.log(`[APXM:content] ws-interceptor.js injected @${performance.now().toFixed(0)}ms`);
 
-    // 2. Poll for interceptor readiness via shared DOM attribute
-    //    Always poll — not just in debug mode. Without this wait, the bridge
-    //    initializes before the interceptor is ready (race condition on Orion).
-    const interceptorReady = await pollForAttribute('prunLinkInterceptor', 'ready', 3000);
-    console.log(`[APXM:content] interceptor: ${interceptorReady ? 'ready' : 'TIMEOUT'} @${performance.now().toFixed(0)}ms`);
+    // 5b. Poll for OUR interceptor's readiness (apxmInterceptor, not the shared
+    //     prunLinkInterceptor — a shared 'ready' could be another extension's).
+    const interceptorReady = await pollForAttribute('apxmInterceptor', 'ready', 3000);
 
-    // Always restore blocked scripts — even on failure, APEX must be able to
-    // load. On success the proxies are installed; on failure we at least let
-    // the game run without interception rather than leaving it broken.
-    restoreBlockedScripts();
+    // Always let APEX load, even with no interceptor. Where the inline proxy was
+    // refused by CSP, a script inserted from this world would be refused too, so
+    // the main world inserts them instead.
+    restoreBlockedScripts({ viaMainWorld: interceptorReady && !inlineProxyInstalled });
 
-    if (debug) markStep(4, interceptorReady ? 'ok' : 'fail');
-    if (!interceptorReady && !inlineProxyInstalled) {
-      // Only abort if neither interceptor succeeded — if the inline proxy is
-      // installed, ws-interceptor.js timeout is non-fatal (WebSocket frames
-      // are already captured; only XHR polling fallback would be missed).
-      if (debug) markFailed(4, 'timeout (3s)');
-      warn('Interceptor failed to initialize within 3s — aborting');
-      return;
-    }
-    if (!interceptorReady && inlineProxyInstalled) {
-      if (debug) markStep(4, 'ok', 'inline proxy active');
-      warn('ws-interceptor.js timed out — continuing with inline proxy (XHR fallback unavailable)');
+    if (debug) markStep(4, interceptorReady || inlineProxyInstalled ? 'ok' : 'fail');
+    if (!interceptorReady) {
+      if (!inlineProxyInstalled) {
+        if (debug) markFailed(4, 'timeout (3s)');
+        warn('Interceptor failed to initialize within 3s — aborting');
+        return;
+      }
+      warn('ws-interceptor.js timed out — continuing on the inline proxy');
     }
 
-    // 5b. Detect unresponsive APEX — if no messages arrive within 5s, flag it
+    // Our interceptor sets the conflict flag (before its readiness signal) when
+    // it found another @prun/link interceptor already installed. Surface it so
+    // the overlay can name the cause instead of guessing maintenance.
+    if (document.documentElement.dataset.prunLinkConflict === 'true') {
+      useConnectionStore.getState().setInterceptorConflict(true);
+      warn('Another PrUn extension is intercepting the WebSocket — APXM may be starved');
+    }
+
+    // In-session staleness heartbeat (#7): flags silent message loss
+    // (backgrounding, tab suspension) through the data-source indicators.
+    startSessionStalenessMonitor();
+
+    // Detect unresponsive APEX — if no messages arrive within 5s, flag it
     const APEX_TIMEOUT_MS = 5000;
     setTimeout(() => {
       if (useConnectionStore.getState().messageCount === 0) {
@@ -213,18 +209,22 @@ export default defineContentScript({
 
     // 6. Rehydrate entity stores from cache (after settings hydrate)
     await waitForSettingsHydration();
+
+    // Apply the persisted UI theme before the overlay mounts so the first
+    // paint already has the right CSS custom properties. Re-apply on change
+    // (the guard inside applyTheme makes non-theme settings changes a no-op).
+    applyTheme(useSettingsStore.getState().uiTheme);
+    useSettingsStore.subscribe((s) => applyTheme(s.uiTheme));
+
     await rehydrateAllStores();
 
-    // Mark rehydrated sites as cache-sourced for per-site staleness indicators
-    const rehydratedSites = useSitesStore.getState().getAll();
-    if (rehydratedSites.length > 0) {
-      const ts = useSitesStore.getState().lastUpdated ?? Date.now();
-      useSiteSourceStore.getState().markAllSites(
-        rehydratedSites.map((s) => s.siteId), 'cache', ts
-      );
-    }
+    // 6b. Public reference data — material names, CX prices. No credentials
+    // involved, so this runs regardless of the FIO account config below.
+    // Within cache TTL the rehydration above already populated the stores
+    // and this is a no-op.
+    void ensureReferenceData();
 
-    // 6b. FIO fetch (fire-and-forget, concurrent with React mount)
+    // 6c. FIO fetch (fire-and-forget, concurrent with React mount)
     const settings = useSettingsStore.getState();
     if (settings.fio.apiKey && settings.fio.username) {
       populateStoresFromFio({
@@ -234,24 +234,9 @@ export default defineContentScript({
         if (result.success) {
           useSettingsStore.getState().setFioLastFetch(Date.now());
         }
+      }).catch((err) => {
+        logError('FIO population failed:', err);
       });
-    }
-
-    // Desktop bridge: start iframe detection and store subscriptions
-    if (!isMobile) {
-      initDesktopBridge();
-      // Detect rprun after first WebSocket data arrives (both APEX and rprun loaded by then)
-      const unsubRprunInit = useConnectionStore.subscribe((state) => {
-        if (state.connected) {
-          unsubRprunInit();
-          initRprunDetection();
-        }
-      });
-    }
-
-    if (isDesktopBridgeMode) {
-      initApxmButton();
-      return;
     }
 
     // 7. Mount React overlay in Shadow DOM
@@ -288,13 +273,6 @@ export default defineContentScript({
       ensureDiagnosticsVisible();
     }
 
-    // Expose a read-only debug handle for console inspection.
-    // Usage: window.apxm.alerts.getAll()
-    //        window.apxm.alerts.getAll().filter(a => !a.seen)
-    (window as unknown as Record<string, unknown>).apxm = {
-      alerts: useAlertsStore,
-    };
-
     // 8. Initialize buffer refresh mode from URL param
     initRefreshMode();
 
@@ -306,10 +284,10 @@ export default defineContentScript({
         if (state.fetched && state.getAll().length > 0) {
           unsub();
           // 2s delay ensures the full login burst completes before
-          // refresh begins — avoids competing with message processing
+          // refresh begins — avoids competing with message processing.
+          // startAutoRefresh retries if the user's first action holds the lock.
           setTimeout(() => {
-            const siteIds = useSitesStore.getState().getAll().map((s) => s.siteId);
-            executeBatchRefresh({ siteIds });
+            startAutoRefresh(() => useSitesStore.getState().getAll().map((s) => s.siteId));
           }, 2000);
         }
       });
