@@ -2,3 +2,13 @@ packages:
   - 'packages/*'
 onlyBuiltDependencies:
   - esbuild
+# Patched versions of packages that WXT's and Vite's own dependencies pin below
+# a security fix. Build and test tools only; none of it ships in the extension.
+overrides:
+  adm-zip: ^0.6.1
+  domutils: ^4.1.0
+  esbuild: ^0.28.1
+  rollup: ^4.59.0
+  shell-quote: ^1.9.0
+  tmp: ^0.2.6
+  uuid: ^11.1.1
