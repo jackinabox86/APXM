@@ -1,5 +1,6 @@
 import { FilterBar, type FilterOption, DataGate, type RequiredStore } from '../shared';
-import { ShipRow } from '../fleet';
+import { AgentBar, AgentButton, ShipRow, useAgentStages } from '../fleet';
+import { pickReadyStage } from '../../lib/act/agent-sync';
 import { useFleetDetails, type FleetFilter } from './hooks';
 import { useShipsStore } from '../../stores/entities/ships';
 import { useGameState } from '../../stores/gameState';
@@ -21,6 +22,8 @@ export function FleetView() {
   const toggleFleetFilter = useGameState((s) => s.toggleFleetFilter);
   const { ships, counts } = useFleetDetails(activeFilters);
 
+  const stages = useAgentStages();
+
   const shipsFetched = useShipsStore((s) => s.fetched);
 
   const requiredStores: RequiredStore[] = [
@@ -38,6 +41,7 @@ export function FleetView() {
     <DataGate requiredStores={requiredStores}>
       <div className="space-y-3">
         <FilterBar options={filterOptions} activeFilters={activeFilters} onChange={toggleFleetFilter} />
+        <AgentBar stages={stages} />
 
         {ships.length === 0 ? (
           <p className="text-sm text-apxm-muted py-4 text-center">
@@ -48,7 +52,12 @@ export function FleetView() {
         ) : (
           <div className="space-y-1">
             {ships.map((ship) => (
-              <ShipRow key={ship.id} ship={ship} />
+              <div key={ship.id} className="flex items-stretch gap-1">
+                <div className="min-w-0 flex-1">
+                  <ShipRow ship={ship} />
+                </div>
+                <AgentButton shipName={ship.name} stage={pickReadyStage(stages, ship.id)} />
+              </div>
             ))}
           </div>
         )}

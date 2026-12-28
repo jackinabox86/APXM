@@ -47,6 +47,13 @@ declare namespace UserData {
     origin?: string;
     dest?: string;
 
+    // MTRA, set by Refined PrUn on a posted stage: it carries repair materials
+    // for this planet.
+    braPlanet?: string;
+    // MTRA, set by packageForAgentRun
+    noSfc?: boolean;
+    unloadWholeHold?: boolean;
+
     // CONT Ship specific
     currency?: string;
     contractNote?: string;

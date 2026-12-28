@@ -13,6 +13,7 @@ async function drive(
   request:
     | { kind: 'type'; text: string }
     | { kind: 'key'; key: string }
+    | { kind: 'enter' }
     | { kind: 'click' }
     | { kind: 'clickAt'; xFrac: number },
   timeoutMs: number
@@ -40,6 +41,11 @@ export function driveType(el: HTMLInputElement, text: string, timeoutMs = 8000):
 /** A single key press (e.g. ArrowDown, Enter) in the main world. */
 export function driveKey(el: HTMLElement, key: string, timeoutMs = 3000): Promise<boolean> {
   return drive(el, { kind: 'key', key }, timeoutMs);
+}
+
+/** Enter with its legacy key code, which APEX's chat box still reads. */
+export function driveEnter(el: HTMLElement, timeoutMs = 3000): Promise<boolean> {
+  return drive(el, { kind: 'enter' }, timeoutMs);
 }
 
 /** mousedown+mouseup+click in the main world. */

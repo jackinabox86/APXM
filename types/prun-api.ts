@@ -615,6 +615,22 @@ export namespace PrunApi {
   // ============================================================================
 
   /** One context the user can reach: their own COMPANY, or a corporation. */
+  /** A chat channel the player belongs to (or, with joined false, does not). */
+  export interface ChannelMembership {
+    identifier: string;
+    channelId: string | null;
+    joined: boolean;
+  }
+
+  export interface ChannelMessage {
+    messageId: string;
+    /** 'CHAT' for what people typed; other values are the game's notices. */
+    type: string;
+    message: string | null;
+    time: DateTime;
+    channelId: string;
+  }
+
   export interface UserContext {
     id: string;
     type: string;

@@ -6,6 +6,8 @@
 import './action-steps/MTRA_TRANSFER';
 import './action-steps/CXPO_BUY';
 import './action-steps/OPEN_SFC';
+import './action-steps/SHIP_UNLOAD';
+import './action-steps/AGENT_DONE';
 
 // Actions
 import './actions/mtra/mtra';
@@ -14,3 +16,4 @@ import './actions/cx-buy/cx-buy';
 // Material groups
 import './material-groups/resupply/resupply';
 import './material-groups/repair/repair';
+import './material-groups/manual/manual';

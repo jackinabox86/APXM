@@ -33,7 +33,7 @@ export type InventoryFilter = InventoryType | 'all';
 export type SiteDetailType = 'production' | 'burn' | 'repair';
 export type DetailView =
   | { type: SiteDetailType; siteId: string; siteName: string }
-  /** sendTo: planet natural id to open the flight page for, already filled in. */
+  /** sendTo: planet or station natural id to open the flight page for, already filled in. */
   | { type: 'ship'; shipId: string; shipName: string; sendTo?: string }
   | { type: 'inventory'; storeId: string; storeName: string; storeType: InventoryType }
   | { type: 'contract'; contractId: string; contractName: string };
@@ -43,6 +43,12 @@ export interface ActTarget {
   type: 'burn' | 'repair';
   siteId: string;
   siteName: string;
+}
+
+/** One agent stage, by its channel message, opened from its ship's AGT button. */
+export interface AgentTarget {
+  type: 'agent';
+  messageId: string;
 }
 
 /**
@@ -102,9 +108,9 @@ interface GameState {
   alertsViewOpen: boolean;
   /** Same, for Settings, opened from the header cog. */
   settingsViewOpen: boolean;
-  /** Set while a BURNACT / REPAIRACT form replaces the tab content. Leaving it
+  /** Set while a BURNACT / REPAIRACT form or an agent stage replaces the tab content. Leaving it
    *  any way (back, a tab, the header) unmounts the form, which cancels a run. */
-  actTarget: ActTarget | null;
+  actTarget: ActTarget | AgentTarget | null;
   setApexVisible: (visible: boolean) => void;
   setActiveTab: (tab: TabId) => void;
   setDetailView: (view: DetailView | null) => void;
@@ -112,7 +118,7 @@ interface GameState {
   setActionInFlight: (inFlight: boolean) => void;
   setAlertsViewOpen: (open: boolean) => void;
   setSettingsViewOpen: (open: boolean) => void;
-  setActTarget: (target: ActTarget | null) => void;
+  setActTarget: (target: ActTarget | AgentTarget | null) => void;
   toggleBurnFilter: (filter: BurnFilter) => void;
   toggleFleetFilter: (filter: FleetFilter) => void;
   toggleContractFilter: (filter: ContractFilter) => void;
