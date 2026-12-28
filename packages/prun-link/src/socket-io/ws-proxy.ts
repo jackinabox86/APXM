@@ -95,10 +95,12 @@ export function installWebSocketProxy(): void {
   // Mirror prototype and static constants so instanceof / WebSocket.OPEN etc.
   // continue to work for any caller that checks them.
   WebSocketProxy.prototype = NativeWebSocket.prototype;
-  (WebSocketProxy as unknown as typeof WebSocket).CONNECTING = NativeWebSocket.CONNECTING;
-  (WebSocketProxy as unknown as typeof WebSocket).OPEN = NativeWebSocket.OPEN;
-  (WebSocketProxy as unknown as typeof WebSocket).CLOSING = NativeWebSocket.CLOSING;
-  (WebSocketProxy as unknown as typeof WebSocket).CLOSED = NativeWebSocket.CLOSED;
+  Object.assign(WebSocketProxy, {
+    CONNECTING: NativeWebSocket.CONNECTING,
+    OPEN: NativeWebSocket.OPEN,
+    CLOSING: NativeWebSocket.CLOSING,
+    CLOSED: NativeWebSocket.CLOSED,
+  });
 
   // Mark both the native constructor and the wrapper so the idempotency guard
   // fires correctly whether window.WebSocket is the native or the wrapper.

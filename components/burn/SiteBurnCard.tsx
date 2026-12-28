@@ -1,224 +1,164 @@
-import { useState } from 'react';
-import type { SiteBurnSummary, BurnRate } from '../../core/burn';
+import { formatBurnDays } from '../../lib/format-time';
+import type { SiteBurnSummary } from '../../core/burn';
+import { classifyRepairUrgency } from '../../core/repair';
+import { classifyProdUrgency, prodStatusLabel } from '../../core/prod';
 import { useRefreshState } from '../../stores/refreshState';
+import { useSettingsStore } from '../../stores/settings';
+import { useGameState } from '../../stores/gameState';
 import { executeBufferRefresh, buildBufferCommand } from '../../lib/buffer-refresh';
 import { useSiteStaleness } from '../../hooks/useSiteStaleness';
-import { BurnRow } from './BurnRow';
+import { StoreBarButton } from '../inventories/StoreBarButton';
+import { BaseStatusTile, type TileTone } from './BaseStatusTile';
+import { useBaseStorageFill } from './useBaseStorageFill';
+import type { ProdStatus } from './useProdStatus';
 
 interface SiteBurnCardProps {
   summary: SiteBurnSummary;
-  /** Start expanded */
-  defaultExpanded?: boolean;
-  /** Oldest building age in days for the repair info box */
-  repairAgeDays?: number | null;
-  /** Production status: true = all running, false = some idle, null = unknown */
-  prodStatus?: boolean | null;
-  onResClick?: (siteId: string) => void;
-  onRepClick?: (siteId: string) => void;
+  /** Days since last repair on the site's oldest production building (null = none) */
+  repairAgeDays: number | null;
+  /** Capacity-aware production status (null = data not yet received) */
+  prodStatus: ProdStatus;
 }
 
-const statusColors = {
-  critical: 'bg-status-critical/20 text-status-critical',
-  warning:  'bg-status-warning/20 text-status-warning',
-  ok:       'bg-status-ok/20 text-status-ok',
-  surplus:  'bg-apxm-surface text-apxm-muted',
-  unknown:  'bg-apxm-surface text-apxm-muted',
-} as const;
+/** Width of the numbers column, shared so the header lines up with the rows. */
+const NUMBERS_WIDTH = 'w-[60%] shrink-0';
 
-function repairUrgency(days: number): 'ok' | 'warning' | 'critical' {
-  if (days >= 60) return 'critical';
-  if (days >= 50) return 'warning';
-  return 'ok';
-}
-
-/**
- * Filters out materials with no activity (0 stock, 0 burn, 0 need).
- */
-function filterActiveBurns(burns: BurnRate[]): BurnRate[] {
-  return burns.filter(
-    (b) => b.inventoryAmount > 0 || b.dailyAmount !== 0 || b.need > 0
+/** Names the three number columns once, above the rows. */
+export function SiteBurnHeader() {
+  return (
+    <div className="sticky -top-4 z-10 flex justify-end bg-apxm-bg px-3 py-1">
+      <div
+        className={`${NUMBERS_WIDTH} grid grid-cols-3 gap-1.5 text-center text-xs font-semibold uppercase text-apxm-muted`}
+      >
+        <span>Burn</span>
+        <span>Repair</span>
+        <span>Prod</span>
+      </div>
+    </div>
   );
 }
 
 /**
- * Sorts burns: consuming items first (by days remaining), then surplus.
+ * Row for a single site: name over refresh and data age on the left; on the
+ * right the burn, repair and production numbers, each opening its detail
+ * sheet, over the base and warehouse fill bars, each opening its contents.
  */
-function sortBurns(burns: BurnRate[]): BurnRate[] {
-  return [...filterActiveBurns(burns)].sort((a, b) => {
-    // Consuming items first
-    const aConsuming = a.dailyAmount < 0;
-    const bConsuming = b.dailyAmount < 0;
-
-    if (aConsuming && !bConsuming) return -1;
-    if (!aConsuming && bConsuming) return 1;
-
-    // Within consuming: by days remaining
-    if (aConsuming && bConsuming) {
-      return a.daysRemaining - b.daysRemaining;
-    }
-
-    // Within surplus: alphabetical by ticker
-    return a.materialTicker.localeCompare(b.materialTicker);
-  });
-}
-
-/**
- * Card showing burn summary for a single site.
- * Collapsible with header showing site name and most urgent item.
- */
-export function SiteBurnCard({ summary, defaultExpanded = false, repairAgeDays, prodStatus, onResClick, onRepClick }: SiteBurnCardProps) {
-  const [expanded, setExpanded] = useState(defaultExpanded);
-  const { siteId, siteName, burns } = summary;
+export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCardProps) {
+  const { siteId, siteName, mostUrgent } = summary;
 
   const { text: stalenessText, colorClass: stalenessColor } = useSiteStaleness(siteId);
+  const repairThresholds = useSettingsStore((s) => s.repairThresholds);
+  const { inventory, warehouse } = useBaseStorageFill(summary);
 
   const mode = useRefreshState((s) => s.mode);
   const siteStatus = useRefreshState((s) => s.siteStatus.get(siteId));
+  const setDetailView = useGameState((s) => s.setDetailView);
+  const actionInFlight = useGameState((s) => s.actionInFlight);
 
-  const sortedBurns = sortBurns(burns);
+  // Tile tones: burn from mostUrgent urgency (surplus folds into ok),
+  // repair from the user's threshold/offset settings
+  const burnTone: TileTone = mostUrgent
+    ? mostUrgent.urgency === 'surplus'
+      ? 'ok'
+      : mostUrgent.urgency
+    : 'muted';
+  const repairTone: TileTone =
+    repairAgeDays === null ? 'muted' : classifyRepairUrgency(repairAgeDays, repairThresholds);
+  const prodTone: TileTone =
+    prodStatus === null ? 'muted' : classifyProdUrgency(prodStatus.tier);
 
   const showRefreshButton = mode === 'manual' || mode === 'batch';
   const isLoading = siteStatus === 'loading';
+  // Another driver (action, batch, or this card's own refresh) holds the
+  // shared #container lock — a tap now would only be refused.
+  const refreshDisabled = isLoading || actionInFlight;
 
-  function handleRefresh(e: React.MouseEvent): void {
-    e.stopPropagation();
-    if (isLoading) return;
+  function handleRefresh(): void {
+    if (refreshDisabled) return;
     executeBufferRefresh({ siteId, command: buildBufferCommand(siteId) });
   }
 
+  const refreshIcon = isLoading ? '↻' : siteStatus === 'success' ? '✓' : siteStatus === 'error' ? '✗' : '↻';
+  const refreshColor = isLoading
+    ? 'text-apxm-muted cursor-wait'
+    : actionInFlight
+      ? 'text-apxm-muted opacity-30'
+      : siteStatus === 'success'
+        ? 'text-status-ok'
+        : siteStatus === 'error'
+          ? 'text-status-critical'
+          : 'text-apxm-text/70';
+
   return (
-    <div className="bg-apxm-surface overflow-hidden">
-      {/* Header - always visible, clickable */}
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center gap-2 p-3 text-left hover:bg-apxm-accent/30 min-h-[44px]"
-      >
-        <div className="flex items-center gap-2 flex-1">
-          {/* Expand/collapse indicator */}
-          <span className="text-apxm-text/50 text-xs w-4 shrink-0">
-            {expanded ? '▼' : '▶'}
-          </span>
+    <div className="flex items-center gap-2 bg-apxm-surface px-3 py-1.5">
+      <div className="min-w-0 flex-1">
+        <span className="block truncate font-semibold text-apxm-text">{siteName}</span>
+        {showRefreshButton ? (
+          // The padding (cancelled by the margins) makes the tap area run to
+          // the row's edges, well past the small icon and text.
+          <button
+            type="button"
+            aria-disabled={refreshDisabled}
+            aria-label={`Refresh ${siteName}`}
+            onClick={handleRefresh}
+            className="-mb-1.5 -ml-3 -mt-2 flex w-[calc(100%+1.25rem)] items-center gap-1 pb-2.5 pl-3 pt-2 text-left"
+          >
+            <span aria-hidden className={`text-sm leading-none ${refreshColor} ${isLoading ? 'animate-spin' : ''}`}>
+              {refreshIcon}
+            </span>
+            <span className={`truncate text-[11px] ${stalenessColor}`}>{stalenessText}</span>
+          </button>
+        ) : (
+          <p className={`truncate text-[11px] ${stalenessColor}`}>{stalenessText}</p>
+        )}
+      </div>
 
-          {/* Site name + staleness (only when site has burn data) */}
-          <div className="flex-1 min-w-0">
-            <span className="font-semibold text-apxm-text">{siteName}</span>
-            {sortedBurns.length > 0 && (
-              <div className={`text-[11px] mt-0.5 flex items-center gap-1 ${stalenessColor}`}>
-                {showRefreshButton && (
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    onClick={handleRefresh}
-                    onKeyDown={(e) => { if (e.key === 'Enter') handleRefresh(e as unknown as React.MouseEvent); }}
-                    className={`flex items-center ${
-                      isLoading
-                        ? 'text-apxm-muted cursor-wait'
-                        : siteStatus === 'success'
-                          ? 'text-green-400'
-                          : siteStatus === 'error'
-                            ? 'text-red-400'
-                            : 'text-apxm-text/50 hover:text-prun-yellow'
-                    }`}
-                    aria-label={`Refresh ${siteName}`}
-                  >
-                    {isLoading ? <span className="animate-spin">↻</span> : siteStatus === 'success' ? '✓' : siteStatus === 'error' ? '✗' : '↻'}
-                  </span>
-                )}
-                {stalenessText}
-              </div>
-            )}
-          </div>
-
-          {/* Right-anchored info boxes */}
-          <div className="flex items-center gap-1 shrink-0">
-            {/* Burn box */}
-            {(() => {
-              const burnColor = statusColors[summary.mostUrgent?.urgency ?? 'unknown'];
-              const burnDisplay = summary.mostUrgent
-                ? (summary.mostUrgent.daysRemaining === Infinity ? 'OK' : summary.mostUrgent.daysRemaining < 1 ? '<1d' : `${Math.floor(summary.mostUrgent.daysRemaining)}d`)
-                : '?';
-              return (
-                <div className={`flex flex-col items-center px-2 py-1 ${burnColor}`}>
-                  <span className="text-[10px] uppercase leading-none mb-0.5 font-semibold">burn</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium">{burnDisplay}</span>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      onClick={(e) => { e.stopPropagation(); onResClick?.(siteId); }}
-                      onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); onResClick?.(siteId); } }}
-                      className="px-1 py-0.5 text-[10px] rounded border border-white/60 text-white/80 hover:border-white hover:text-white leading-none cursor-pointer"
-                    >
-                      RES
-                    </span>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Repair box */}
-            {(() => {
-              const repairColor = repairAgeDays != null ? statusColors[repairUrgency(repairAgeDays)] : statusColors.unknown;
-              const repairDisplay = repairAgeDays != null ? `${Math.ceil(repairAgeDays)}d` : '—';
-              return (
-                <div className={`flex flex-col items-center px-2 py-1 ${repairColor}`}>
-                  <span className="text-[10px] uppercase leading-none mb-0.5 font-semibold">repair</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-medium">{repairDisplay}</span>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      onClick={(e) => { e.stopPropagation(); onRepClick?.(siteId); }}
-                      onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); onRepClick?.(siteId); } }}
-                      className="px-1 py-0.5 text-[10px] rounded border border-white/60 text-white/80 hover:border-white hover:text-white leading-none cursor-pointer"
-                    >
-                      REP
-                    </span>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Prod box */}
-            {(() => {
-              const prodColor = prodStatus == null ? statusColors.unknown : prodStatus ? statusColors.ok : statusColors.critical;
-              const prodDisplay = prodStatus == null ? '?' : prodStatus ? '✓' : '∅';
-              return (
-                <div className={`flex flex-col items-center px-2 py-1 ${prodColor}`}>
-                  <span className="text-[10px] uppercase leading-none mb-0.5 font-semibold">prod</span>
-                  <span className="text-xs font-medium">{prodDisplay}</span>
-                </div>
-              );
-            })()}
-          </div>
+      <div className={NUMBERS_WIDTH}>
+        <div className="grid grid-cols-3 gap-1.5">
+          <BaseStatusTile
+            value={mostUrgent ? formatBurnDays(mostUrgent.daysRemaining) : '—'}
+            tone={burnTone}
+            ariaLabel={`Burn detail for ${siteName}`}
+            onActivate={() => setDetailView({ type: 'burn', siteId, siteName })}
+          />
+          <BaseStatusTile
+            value={repairAgeDays === null ? '—' : formatBurnDays(repairAgeDays)}
+            tone={repairTone}
+            ariaLabel={`Repair detail for ${siteName}`}
+            onActivate={() => setDetailView({ type: 'repair', siteId, siteName })}
+          />
+          <BaseStatusTile
+            value={prodStatusLabel(prodStatus)}
+            tone={prodTone}
+            ariaLabel={`Production detail for ${siteName}`}
+            onActivate={() => setDetailView({ type: 'production', siteId, siteName })}
+          />
         </div>
-
-      </button>
-
-      {/* Expanded content */}
-      {expanded && (
-        <div className="px-3 pb-3 border-t border-apxm-bg">
-          {sortedBurns.length === 0 ? (
-            <p className="text-sm text-apxm-text/50 py-2">Awaiting data — tap refresh or open BS buffer in APEX</p>
+        {/* Fixed halves, so the base bars line up and compare down the list
+            even where a base has no warehouse. */}
+        <div className="-mb-1.5 grid grid-cols-2 gap-3">
+          {inventory ? (
+            <StoreBarButton
+              compact
+              storeId={inventory.storeId}
+              storeName={siteName}
+              storeType="BS"
+              fill={inventory}
+            />
           ) : (
-            <div className="divide-y divide-apxm-bg/50">
-              {/* Column headers */}
-              <div className="flex items-center justify-between gap-1 py-1 text-[10px] text-apxm-text/40 uppercase tracking-wide">
-                <span className="w-10">Mat</span>
-                <div className="flex items-center">
-                  <span className="w-12 text-right">Inv</span>
-                  <span className="w-20 text-right">Rate</span>
-                  <span className="w-14 text-right">Days</span>
-                  <span className="w-12 text-right">Need</span>
-                </div>
-              </div>
-              {sortedBurns.map((burn) => (
-                <BurnRow key={burn.materialTicker} burn={burn} />
-              ))}
-            </div>
+            <span />
+          )}
+          {warehouse && (
+            <StoreBarButton
+              compact
+              storeId={warehouse.storeId}
+              storeName={siteName}
+              storeType="WAR"
+              fill={warehouse}
+            />
           )}
         </div>
-      )}
+      </div>
     </div>
   );
 }

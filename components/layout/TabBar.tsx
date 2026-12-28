@@ -8,10 +8,10 @@ interface TabConfig {
 
 const tabs: TabConfig[] = [
   { id: 'status', label: 'STATUS' },
-  { id: 'bases', label: 'BURN' },
+  { id: 'bases', label: 'BASE' },
   { id: 'fleet', label: 'FLEET' },
-  { id: 'contracts', label: 'CONTRACTS' },
-  { id: 'settings', label: 'SET' },
+  { id: 'inventories', label: 'INV' },
+  { id: 'contracts', label: 'CONTS' },
 ];
 
 export function TabBar() {
@@ -23,7 +23,7 @@ export function TabBar() {
         <button
           key={tab.id}
           onClick={() => setActiveTab(tab.id)}
-          className={`flex-1 min-h-touch flex items-center justify-center text-sm relative ${
+          className={`flex-1 min-h-touch flex items-center justify-center relative font-mono text-sm font-semibold tracking-wide uppercase border-l border-apxm-surface first:border-l-0 ${
             activeTab === tab.id ? 'text-prun-yellow' : 'text-apxm-muted hover:text-apxm-text'
           }`}
         >

@@ -1,6 +1,7 @@
 // Ported verbatim from refined-prun
 // src/features/XIT/ACT/material-groups/resupply/bill.ts.
 // Imports adapted to APXM layout via ../../_compat.
+// Fork addition: cargo flying to the base counts as stock, as in the days shown.
 
 import {
   calculatePlanetBurn,
@@ -9,6 +10,9 @@ import {
   productionStore,
   storagesStore,
 } from '../../_compat';
+import { getInboundCargo } from '../../../../core/burn';
+import { extractPlanetNaturalId } from '../../../address';
+import { useSettingsStore } from '../../../../stores/settings';
 import type { MaterialFilter } from './config';
 
 // Computes the resupply material bill for a given planet and day count.
@@ -42,6 +46,14 @@ export function computeResupplyBill(
     (data.useBaseInv ?? true) ? stores : undefined,
   );
 
+  // A base whose rocket is dimmed ignores this cargo here too.
+  const countInbound =
+    (data.useBaseInv ?? true) &&
+    !useSettingsStore.getState().excludeInboundSiteIds.includes(site.siteId);
+  const inbound = countInbound
+    ? getInboundCargo(extractPlanetNaturalId(site.address), Date.now()).cargo
+    : undefined;
+
   const exclusions = data.exclusions ?? [];
   const bill: Record<string, number> = {};
   for (const ticker of Object.keys(planetBurn)) {
@@ -62,7 +74,8 @@ export function computeResupplyBill(
       continue;
     }
     const consumed = days * -matBurn.dailyAmount;
-    const need = Math.max(0, Math.ceil(consumed - matBurn.inventory + 1));
+    const stock = matBurn.inventory + (inbound?.get(ticker) ?? 0);
+    const need = Math.max(0, Math.ceil(consumed - stock + 1));
     if (need > 0) {
       bill[ticker] = need;
     }

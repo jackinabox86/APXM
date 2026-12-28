@@ -6,8 +6,8 @@
 // destination — both require desktop-only Window.window / tile.frame APIs
 // that do not exist on mobile.
 //
-// Mobile: log an informational message and complete automatically so the user
-// knows to send the ship manually via APEX.
+// Mobile: log what comes next and complete. ActView then offers a SEND button
+// that opens the ship's flight page with the base filled in.
 
 import { act } from '../act-registry';
 import { useShipsStore } from '../../../stores/entities/ships';
@@ -23,8 +23,8 @@ function buildMessage(data: Data): string {
   const shipLabel = ship?.name ?? ship?.registration ?? data.shipId;
   const label = data.label ?? 'Resupply';
   return data.destination
-    ? `${label} loaded onto ${shipLabel}. Manually send to ${data.destination} in APEX.`
-    : `${label} loaded onto ${shipLabel}. Manually send ship in APEX.`;
+    ? `${label} loaded onto ${shipLabel}. Next: SEND to ${data.destination}.`
+    : `${label} loaded onto ${shipLabel}. Next: SEND.`;
 }
 
 export const OPEN_SFC = act.addActionStep<Data>({

@@ -2,221 +2,248 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   isRepairableBuilding,
   getBuildingLastRepairTimestamp,
-  getBuildingAgeDays,
+  classifyRepairUrgency,
   calculateSiteRepairStatus,
   calculateAllRepairStatuses,
+  calculateSiteRepairBuildings,
 } from '../repair';
 import { useSitesStore } from '../../stores/entities/sites';
 import {
+  createTestSite,
   createPlatform,
   createPlatformModule,
-  createTestSite,
-  createDateTime,
-  resetIdCounter,
 } from '../../__tests__/fixtures/factories';
+import type { PrunApi } from '../../types/prun-api';
 
 const MS_PER_DAY = 86400000;
+const THRESHOLDS = { threshold: 60, offset: 10 };
 
-describe('repair.ts', () => {
+function platformOfType(
+  type: PrunApi.PlatformModuleType,
+  overrides: Partial<PrunApi.Platform> = {}
+): PrunApi.Platform {
+  return createPlatform({ module: createPlatformModule({ type }), ...overrides });
+}
+
+describe('isRepairableBuilding', () => {
+  it('includes PRODUCTION and RESOURCES — both degrade and need repair', () => {
+    expect(isRepairableBuilding(platformOfType('PRODUCTION'))).toBe(true);
+    expect(isRepairableBuilding(platformOfType('RESOURCES'))).toBe(true);
+  });
+
+  it('excludes CORE, HABITATION, and STORAGE', () => {
+    expect(isRepairableBuilding(platformOfType('CORE'))).toBe(false);
+    expect(isRepairableBuilding(platformOfType('HABITATION'))).toBe(false);
+    expect(isRepairableBuilding(platformOfType('STORAGE'))).toBe(false);
+  });
+});
+
+describe('getBuildingLastRepairTimestamp', () => {
+  it('uses lastRepair when present', () => {
+    const p = createPlatform({ lastRepair: { timestamp: 1000 } });
+    expect(getBuildingLastRepairTimestamp(p)).toBe(1000);
+  });
+
+  it('falls back to creationTime for never-repaired buildings', () => {
+    const p = createPlatform({ lastRepair: null, creationTime: { timestamp: 2000 } });
+    expect(getBuildingLastRepairTimestamp(p)).toBe(2000);
+  });
+});
+
+describe('classifyRepairUrgency', () => {
+  it('is critical at and beyond the threshold', () => {
+    expect(classifyRepairUrgency(60, THRESHOLDS)).toBe('critical');
+    expect(classifyRepairUrgency(90, THRESHOLDS)).toBe('critical');
+  });
+
+  it('is warning within offset days of the threshold', () => {
+    expect(classifyRepairUrgency(50, THRESHOLDS)).toBe('warning');
+    expect(classifyRepairUrgency(59.9, THRESHOLDS)).toBe('warning');
+  });
+
+  it('is ok below the warning window', () => {
+    expect(classifyRepairUrgency(49.9, THRESHOLDS)).toBe('ok');
+    expect(classifyRepairUrgency(0, THRESHOLDS)).toBe('ok');
+  });
+});
+
+describe('calculateSiteRepairStatus', () => {
   beforeEach(() => {
-    resetIdCounter();
     useSitesStore.getState().clear();
   });
 
-  // ==========================================================================
-  // isRepairableBuilding
-  // ==========================================================================
-
-  describe('isRepairableBuilding', () => {
-    it('returns true for PRODUCTION modules', () => {
-      const p = createPlatform({ module: createPlatformModule({ type: 'PRODUCTION' }) });
-      expect(isRepairableBuilding(p)).toBe(true);
+  it('returns nulls when the site has no repairable buildings', () => {
+    const site = createTestSite({
+      siteId: 'site-hab-only',
+      platforms: [
+        platformOfType('HABITATION', { siteId: 'site-hab-only' }),
+        platformOfType('CORE', { siteId: 'site-hab-only' }),
+      ],
     });
+    useSitesStore.getState().setAll([site]);
 
-    it('returns true for RESOURCES modules', () => {
-      const p = createPlatform({ module: createPlatformModule({ type: 'RESOURCES' }) });
-      expect(isRepairableBuilding(p)).toBe(true);
-    });
-
-    it('returns false for CORE modules', () => {
-      const p = createPlatform({ module: createPlatformModule({ type: 'CORE' }) });
-      expect(isRepairableBuilding(p)).toBe(false);
-    });
-
-    it('returns false for HABITATION modules', () => {
-      const p = createPlatform({ module: createPlatformModule({ type: 'HABITATION' }) });
-      expect(isRepairableBuilding(p)).toBe(false);
-    });
-
-    it('returns false for STORAGE modules', () => {
-      const p = createPlatform({ module: createPlatformModule({ type: 'STORAGE' }) });
-      expect(isRepairableBuilding(p)).toBe(false);
-    });
+    const result = calculateSiteRepairStatus('site-hab-only');
+    expect(result.oldestBuildingAgeDays).toBeNull();
+    expect(result.oldestBuildingCondition).toBeNull();
   });
 
-  // ==========================================================================
-  // getBuildingLastRepairTimestamp
-  // ==========================================================================
-
-  describe('getBuildingLastRepairTimestamp', () => {
-    it('returns lastRepair timestamp when present', () => {
-      const repairTs = Date.now() - 10 * MS_PER_DAY;
-      const p = createPlatform({
-        creationTime: createDateTime(Date.now() - 50 * MS_PER_DAY),
-        lastRepair: createDateTime(repairTs),
-      });
-      expect(getBuildingLastRepairTimestamp(p)).toBe(repairTs);
+  it('reports the oldest repairable building age and its condition', () => {
+    const now = Date.now();
+    const site = createTestSite({
+      siteId: 'site-1',
+      platforms: [
+        // repaired 10 days ago
+        platformOfType('PRODUCTION', {
+          siteId: 'site-1',
+          lastRepair: { timestamp: now - 10 * MS_PER_DAY },
+          condition: 0.95,
+        }),
+        // never repaired, built 40 days ago — this is the oldest
+        platformOfType('RESOURCES', {
+          siteId: 'site-1',
+          lastRepair: null,
+          creationTime: { timestamp: now - 40 * MS_PER_DAY },
+          condition: 0.8,
+        }),
+        // habitation older than both, but not repairable — must be ignored
+        platformOfType('HABITATION', {
+          siteId: 'site-1',
+          lastRepair: null,
+          creationTime: { timestamp: now - 200 * MS_PER_DAY },
+          condition: 0.5,
+        }),
+      ],
     });
+    useSitesStore.getState().setAll([site]);
 
-    it('falls back to creationTime when lastRepair is null', () => {
-      const creationTs = Date.now() - 30 * MS_PER_DAY;
-      const p = createPlatform({
-        creationTime: createDateTime(creationTs),
-        lastRepair: null,
-      });
-      expect(getBuildingLastRepairTimestamp(p)).toBe(creationTs);
-    });
+    const result = calculateSiteRepairStatus('site-1');
+    expect(result.oldestBuildingAgeDays).toBeCloseTo(40, 0);
+    expect(result.oldestBuildingCondition).toBe(0.8);
   });
 
-  // ==========================================================================
-  // getBuildingAgeDays
-  // ==========================================================================
+  it('returns nulls for an unknown site', () => {
+    const result = calculateSiteRepairStatus('nope');
+    expect(result.oldestBuildingAgeDays).toBeNull();
+    expect(result.oldestBuildingCondition).toBeNull();
+  });
+});
 
-  describe('getBuildingAgeDays', () => {
-    it('returns age based on lastRepair when present', () => {
-      const repairTs = Date.now() - 7 * MS_PER_DAY;
-      const p = createPlatform({ lastRepair: createDateTime(repairTs) });
-      expect(getBuildingAgeDays(p)).toBeCloseTo(7, 1);
-    });
-
-    it('returns age based on creationTime when no lastRepair', () => {
-      const creationTs = Date.now() - 15 * MS_PER_DAY;
-      const p = createPlatform({
-        creationTime: createDateTime(creationTs),
-        lastRepair: null,
-      });
-      expect(getBuildingAgeDays(p)).toBeCloseTo(15, 1);
-    });
+describe('calculateAllRepairStatuses', () => {
+  beforeEach(() => {
+    useSitesStore.getState().clear();
   });
 
-  // ==========================================================================
-  // calculateSiteRepairStatus
-  // ==========================================================================
-
-  describe('calculateSiteRepairStatus', () => {
-    it('returns null values when site has no repairable buildings', () => {
-      const site = createTestSite({
-        platforms: [
-          createPlatform({ module: createPlatformModule({ type: 'CORE' }) }),
-          createPlatform({ module: createPlatformModule({ type: 'HABITATION' }) }),
-        ],
-      });
-      useSitesStore.getState().setOne(site);
-
-      const result = calculateSiteRepairStatus(site.siteId);
-      expect(result.siteId).toBe(site.siteId);
-      expect(result.oldestBuildingAgeDays).toBeNull();
-      expect(result.oldestBuildingCondition).toBeNull();
+  it('returns one summary per site, each computed independently', () => {
+    const now = Date.now();
+    const siteA = createTestSite({
+      siteId: 'site-a',
+      platforms: [
+        // repaired 5 days ago
+        platformOfType('PRODUCTION', {
+          siteId: 'site-a',
+          lastRepair: { timestamp: now - 5 * MS_PER_DAY },
+          condition: 0.97,
+        }),
+      ],
     });
-
-    it('returns null values when site does not exist', () => {
-      const result = calculateSiteRepairStatus('nonexistent-site');
-      expect(result.oldestBuildingAgeDays).toBeNull();
-      expect(result.oldestBuildingCondition).toBeNull();
+    const siteB = createTestSite({
+      siteId: 'site-b',
+      platforms: [
+        // never repaired, built 25 days ago
+        platformOfType('RESOURCES', {
+          siteId: 'site-b',
+          lastRepair: null,
+          creationTime: { timestamp: now - 25 * MS_PER_DAY },
+          condition: 0.85,
+        }),
+      ],
     });
+    useSitesStore.getState().setAll([siteA, siteB]);
 
-    it('identifies the oldest repairable building by last-repair timestamp', () => {
-      const siteId = 'site-1';
-      const olderTs = Date.now() - 60 * MS_PER_DAY;
-      const newerTs = Date.now() - 10 * MS_PER_DAY;
+    const results = calculateAllRepairStatuses();
+    expect(results).toHaveLength(2);
 
-      const older = createPlatform({
-        siteId,
-        module: createPlatformModule({ type: 'PRODUCTION' }),
-        lastRepair: createDateTime(olderTs),
-        condition: 0.7,
-      });
-      const newer = createPlatform({
-        siteId,
-        module: createPlatformModule({ type: 'RESOURCES' }),
-        lastRepair: createDateTime(newerTs),
-        condition: 0.95,
-      });
+    const a = results.find((r) => r.siteId === 'site-a');
+    const b = results.find((r) => r.siteId === 'site-b');
+    expect(a?.oldestBuildingAgeDays).toBeCloseTo(5, 0);
+    expect(a?.oldestBuildingCondition).toBe(0.97);
+    expect(b?.oldestBuildingAgeDays).toBeCloseTo(25, 0);
+    expect(b?.oldestBuildingCondition).toBe(0.85);
+  });
+});
 
-      const site = createTestSite({ siteId, platforms: [newer, older] });
-      useSitesStore.getState().setOne(site);
-
-      const result = calculateSiteRepairStatus(siteId);
-      expect(result.oldestBuildingAgeDays).toBeCloseTo(60, 0);
-      expect(result.oldestBuildingCondition).toBe(0.7);
-    });
-
-    it('uses creationTime as baseline when lastRepair is null', () => {
-      const siteId = 'site-2';
-      const creationTs = Date.now() - 45 * MS_PER_DAY;
-
-      const p = createPlatform({
-        siteId,
-        module: createPlatformModule({ type: 'PRODUCTION' }),
-        creationTime: createDateTime(creationTs),
-        lastRepair: null,
-        condition: 0.8,
-      });
-
-      const site = createTestSite({ siteId, platforms: [p] });
-      useSitesStore.getState().setOne(site);
-
-      const result = calculateSiteRepairStatus(siteId);
-      expect(result.oldestBuildingAgeDays).toBeCloseTo(45, 0);
-      expect(result.oldestBuildingCondition).toBe(0.8);
-    });
-
-    it('skips non-repairable buildings when selecting oldest', () => {
-      const siteId = 'site-3';
-      const veryOldTs = Date.now() - 200 * MS_PER_DAY;
-      const repairableTs = Date.now() - 30 * MS_PER_DAY;
-
-      const core = createPlatform({
-        siteId,
-        module: createPlatformModule({ type: 'CORE' }),
-        creationTime: createDateTime(veryOldTs),
-        lastRepair: null,
-        condition: 0.5,
-      });
-      const prod = createPlatform({
-        siteId,
-        module: createPlatformModule({ type: 'PRODUCTION' }),
-        lastRepair: createDateTime(repairableTs),
-        condition: 0.9,
-      });
-
-      const site = createTestSite({ siteId, platforms: [core, prod] });
-      useSitesStore.getState().setOne(site);
-
-      const result = calculateSiteRepairStatus(siteId);
-      expect(result.oldestBuildingAgeDays).toBeCloseTo(30, 0);
-      expect(result.oldestBuildingCondition).toBe(0.9);
-    });
+describe('calculateSiteRepairBuildings', () => {
+  beforeEach(() => {
+    useSitesStore.getState().clear();
   });
 
-  // ==========================================================================
-  // calculateAllRepairStatuses
-  // ==========================================================================
-
-  describe('calculateAllRepairStatuses', () => {
-    it('returns empty array when no sites exist', () => {
-      expect(calculateAllRepairStatuses()).toEqual([]);
+  it('lists only repairable buildings, oldest-since-repair first, with ticker and name', () => {
+    const now = Date.now();
+    const site = createTestSite({
+      siteId: 'site-detail',
+      platforms: [
+        // repaired 10 days ago — second-oldest repairable
+        createPlatform({
+          siteId: 'site-detail',
+          module: createPlatformModule({
+            type: 'PRODUCTION',
+            reactorTicker: 'SME',
+            reactorName: 'Smelter',
+          }),
+          lastRepair: { timestamp: now - 10 * MS_PER_DAY },
+          condition: 0.95,
+        }),
+        // never repaired, built 30 days ago — lastRepair null falls back to
+        // creationTime, making this the oldest
+        createPlatform({
+          siteId: 'site-detail',
+          module: createPlatformModule({
+            type: 'RESOURCES',
+            reactorTicker: 'EXT',
+            reactorName: 'Extractor',
+          }),
+          lastRepair: null,
+          creationTime: { timestamp: now - 30 * MS_PER_DAY },
+          condition: 0.8,
+        }),
+        // not repairable — must all be excluded even though they are older
+        platformOfType('CORE', {
+          siteId: 'site-detail',
+          lastRepair: null,
+          creationTime: { timestamp: now - 100 * MS_PER_DAY },
+        }),
+        platformOfType('HABITATION', {
+          siteId: 'site-detail',
+          lastRepair: null,
+          creationTime: { timestamp: now - 100 * MS_PER_DAY },
+        }),
+        platformOfType('STORAGE', {
+          siteId: 'site-detail',
+          lastRepair: null,
+          creationTime: { timestamp: now - 100 * MS_PER_DAY },
+        }),
+      ],
     });
+    useSitesStore.getState().setAll([site]);
 
-    it('returns one summary per site', () => {
-      const site1 = createTestSite();
-      const site2 = createTestSite();
-      useSitesStore.getState().setAll([site1, site2]);
+    const rows = calculateSiteRepairBuildings('site-detail');
 
-      const results = calculateAllRepairStatuses();
-      expect(results).toHaveLength(2);
-      expect(results.map((r) => r.siteId)).toContain(site1.siteId);
-      expect(results.map((r) => r.siteId)).toContain(site2.siteId);
-    });
+    // Only PRODUCTION and RESOURCES survive the filter
+    expect(rows).toHaveLength(2);
+
+    // Oldest first: 30 days (never-repaired extractor) before 10 days (smelter)
+    expect(rows[0].ticker).toBe('EXT');
+    expect(rows[0].name).toBe('Extractor');
+    expect(rows[0].ageDays).toBeCloseTo(30, 0);
+    expect(rows[0].condition).toBe(0.8);
+
+    expect(rows[1].ticker).toBe('SME');
+    expect(rows[1].name).toBe('Smelter');
+    expect(rows[1].ageDays).toBeCloseTo(10, 0);
+    expect(rows[1].condition).toBe(0.95);
+  });
+
+  it('returns an empty list for an unknown site', () => {
+    expect(calculateSiteRepairBuildings('nope')).toEqual([]);
   });
 });

@@ -1,98 +1,51 @@
-import { useMemo } from 'react';
-import { useSiteBurns, sortByUrgency } from '../burn';
-import { Card, TimeBadge } from '../shared';
+import { useMemo, type ReactNode } from 'react';
+import {
+  useSiteBurns,
+  sortByUrgency,
+  useRepairStatus,
+  useProdStatuses,
+  RepairAgeBadge,
+  ProdStatusBadge,
+} from '../burn';
+import { Panel, TimeBadge } from '../shared';
 import { useGameState } from '../../stores/gameState';
 import { useConnectionStore } from '../../stores/connection';
 import { useSitesStore } from '../../stores/entities/sites';
 import { useWorkforceStore } from '../../stores/entities/workforce';
-import { useProductionStore, useProductionLoadedStore, getProductionBySiteId } from '../../stores/entities/production';
+import { useProductionStore } from '../../stores/entities/production';
 import { useStorageStore } from '../../stores/entities/storage';
-import { useRepairStatus } from '../repair/useRepairStatus';
+import { usePanelCollapse } from './usePanelCollapse';
 
-const repairAgeBgColors = {
-  critical: 'bg-status-critical/20 text-status-critical',
-  warning: 'bg-status-warning/20 text-status-warning',
-  ok: 'bg-status-ok/20 text-status-ok',
-} as const;
-
-function repairUrgency(days: number): 'ok' | 'warning' | 'critical' {
-  if (days >= 60) return 'critical';
-  if (days >= 50) return 'warning';
-  return 'ok';
-}
-
-function RepairAgeBadge({ days }: { days: number | null }) {
-  if (days === null) return <span className="text-xs text-apxm-muted">—</span>;
-  const urgency = repairUrgency(days);
-  return (
-    <span className={`px-2 py-0.5 text-xs font-medium ${repairAgeBgColors[urgency]}`}>
-      {Math.ceil(days)}d
-    </span>
-  );
-}
-
-function ProdStatusBadge({ allRunning }: { allRunning: boolean }) {
-  return allRunning ? (
-    <span className="px-2 py-0.5 text-xs font-medium bg-status-ok/20 text-status-ok">✓</span>
-  ) : (
-    <span className="px-2 py-0.5 text-xs font-medium bg-status-critical/20 text-status-critical">∅</span>
-  );
-}
-
-export function BasesMiniList() {
-  const { setActiveTab, setFocusedSiteId } = useGameState();
+export function BasesMiniList({ handle }: { handle?: ReactNode }) {
+  const collapse = usePanelCollapse('bases');
+  const { setActiveTab, setDetailView } = useGameState();
   const siteBurns = useSiteBurns();
   const repairStatuses = useRepairStatus();
+  const prodStatuses = useProdStatuses();
+
+  const repairBySite = useMemo(
+    () => new Map(repairStatuses.map((r) => [r.siteId, r])),
+    [repairStatuses]
+  );
 
   const apexUnresponsive = useConnectionStore((s) => s.apexUnresponsive);
   const sitesFetched = useSitesStore((s) => s.fetched);
   const workforceFetched = useWorkforceStore((s) => s.fetched);
   const productionFetched = useProductionStore((s) => s.fetched);
-  const productionLastUpdated = useProductionStore((s) => s.lastUpdated);
-  const loadedSiteIds = useProductionLoadedStore((s) => s.loadedSiteIds);
   const storageFetched = useStorageStore((s) => s.fetched);
 
-  // All sites sorted by burn urgency — base order before prod override
-  const burnSorted = useMemo(() => sortByUrgency(siteBurns), [siteBurns]);
-
-  // Production status per site.
-  // null  = data not yet loaded for this site → show ?
-  // true  = all lines active                  → show ✓
-  // false = any line idle, or no lines at all → show ∅
-  const prodStatusBySite = useMemo(() => {
-    const map = new Map<string, boolean | null>();
-    for (const site of burnSorted) {
-      if (!loadedSiteIds.has(site.siteId)) {
-        map.set(site.siteId, null);
-      } else {
-        const lines = getProductionBySiteId(site.siteId);
-        map.set(site.siteId, lines.length > 0 && lines.every(
-          (line) => line.orders.some((o) => o.started !== null && !o.halted)
-        ));
-      }
-    }
-    return map;
-  // loadedSiteIds (new Set ref) and productionLastUpdated both trigger recompute
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [burnSorted, loadedSiteIds, productionLastUpdated]);
-
-  // Final sort: stopped production bubbles above burn urgency, then slice to 5
   const topBases = useMemo(() => {
-    const sorted = [...burnSorted].sort((a, b) => {
-      const aProd = prodStatusBySite.get(a.siteId) ?? true;
-      const bProd = prodStatusBySite.get(b.siteId) ?? true;
-      if (!aProd && bProd) return -1;
-      if (aProd && !bProd) return 1;
-      return 0; // preserve burn urgency order within each group
+    // Stopped production bubbles above burn urgency — it's the loudest alarm
+    const sorted = [...sortByUrgency(siteBurns)].sort((a, b) => {
+      const aStopped = prodStatuses.get(a.siteId)?.tier === 'stopped';
+      const bStopped = prodStatuses.get(b.siteId)?.tier === 'stopped';
+      if (aStopped !== bStopped) return aStopped ? -1 : 1;
+      return 0; // stable: keep burn-urgency order within each group
     });
     return sorted.slice(0, 5);
-  }, [burnSorted, prodStatusBySite]);
+  }, [siteBurns, prodStatuses]);
 
-  const repairBySite = useMemo(
-    () => new Map(repairStatuses.map((r) => [r.siteId, r.oldestBuildingAgeDays])),
-    [repairStatuses]
-  );
-
+  // Determine loading state for empty-state message
   const emptyMessage = apexUnresponsive && !sitesFetched
     ? { text: 'APEX not responding', pulse: false }
     : !sitesFetched
@@ -101,66 +54,71 @@ export function BasesMiniList() {
         ? { text: 'Loading burn data...', pulse: true }
         : { text: 'No base data available', pulse: false };
 
-  const header = (
-    <div className="flex items-center mb-0.5">
-      <button
-        onClick={() => setActiveTab('bases')}
-        className="text-sm font-semibold text-prun-yellow uppercase flex-1 text-left"
-      >
-        Bases
-      </button>
-      <span className="text-xs font-semibold text-apxm-muted uppercase w-10 text-center">Burn</span>
-      <span className="text-xs font-semibold text-apxm-muted uppercase w-14 text-center ml-1">Repair</span>
-      <span className="text-xs font-semibold text-apxm-muted uppercase w-10 text-center ml-1">Prod</span>
-    </div>
-  );
-
   if (topBases.length === 0) {
     return (
-      <Card>
-        {header}
+      <Panel title="Bases" onViewAll={() => setActiveTab('bases')} handle={handle} {...collapse}>
         <p className={`text-xs ${apexUnresponsive && !sitesFetched ? 'text-status-critical' : 'text-apxm-muted'} ${emptyMessage.pulse ? 'animate-pulse' : ''}`}>
           {emptyMessage.text}
         </p>
-      </Card>
+      </Panel>
     );
   }
 
   return (
-    <Card>
-      {header}
-      <div className="space-y-0">
+    <Panel title="Bases" onViewAll={() => setActiveTab('bases')} handle={handle} {...collapse}>
+      {/* Three equal fixed columns keep the BURN/REPAIR/PROD chips a uniform
+          width regardless of content (<1d vs 18/19 vs ✓), like material tiles. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_3.5rem_3.5rem] gap-x-2 gap-y-1 items-center">
+        {/* Column headers */}
+        <span />
+        <span className="font-mono text-[10px] text-apxm-text/55 uppercase tracking-wide text-center">Burn</span>
+        <span className="font-mono text-[10px] text-apxm-text/55 uppercase tracking-wide text-center">Repair</span>
+        <span className="font-mono text-[10px] text-apxm-text/55 uppercase tracking-wide text-center">Prod</span>
+
         {topBases.map((site) => (
-          <div key={site.siteId} className="flex items-center py-1">
-            <button
-              onClick={() => { setFocusedSiteId(site.siteId); setActiveTab('bases'); }}
-              className="text-sm text-apxm-text truncate flex-1 mr-2 text-left hover:text-prun-yellow"
-            >
-              {site.siteName}
-            </button>
-            <div className="w-10 flex justify-center">
-              {site.mostUrgent ? (
+          <div key={site.siteId} className="contents">
+            <span className="text-sm text-apxm-text truncate">{site.siteName}</span>
+            {/* Each chip drills into its dimension's detail sheet. Chips are
+                tappable only when there's something to show: an OK burn with no
+                rates, or a site with no repairable buildings, render plain. */}
+            {site.mostUrgent ? (
+              <button
+                onClick={() => setDetailView({ type: 'burn', siteId: site.siteId, siteName: site.siteName })}
+                aria-label={`Burn detail for ${site.siteName}`}
+                className="flex w-full items-center justify-center"
+              >
                 <TimeBadge
                   daysRemaining={site.mostUrgent.daysRemaining}
                   urgency={site.mostUrgent.urgency}
+                  interactive
                 />
-              ) : (
-                <span className="text-xs text-apxm-muted">?</span>
-              )}
-            </div>
-            <div className="w-14 flex justify-center ml-1">
-              <RepairAgeBadge days={repairBySite.get(site.siteId) ?? null} />
-            </div>
-            <div className="w-10 flex justify-center ml-1">
-              {(prodStatusBySite.get(site.siteId) ?? null) === null ? (
-                <span className="text-xs text-apxm-muted">?</span>
-              ) : (
-                <ProdStatusBadge allRunning={prodStatusBySite.get(site.siteId) as boolean} />
-              )}
-            </div>
+              </button>
+            ) : (
+              <span className="block w-full text-center py-0.5 font-mono text-xs font-medium bg-apxm-bg text-apxm-muted">
+                OK
+              </span>
+            )}
+            {repairBySite.get(site.siteId)?.oldestBuildingAgeDays != null ? (
+              <button
+                onClick={() => setDetailView({ type: 'repair', siteId: site.siteId, siteName: site.siteName })}
+                aria-label={`Repair detail for ${site.siteName}`}
+                className="flex w-full items-center justify-center"
+              >
+                <RepairAgeBadge ageDays={repairBySite.get(site.siteId)!.oldestBuildingAgeDays} interactive />
+              </button>
+            ) : (
+              <RepairAgeBadge ageDays={null} />
+            )}
+            <button
+              onClick={() => setDetailView({ type: 'production', siteId: site.siteId, siteName: site.siteName })}
+              aria-label={`Production detail for ${site.siteName}`}
+              className="flex w-full items-center justify-center"
+            >
+              <ProdStatusBadge status={prodStatuses.get(site.siteId) ?? null} interactive />
+            </button>
           </div>
         ))}
       </div>
-    </Card>
+    </Panel>
   );
 }

@@ -1,7 +1,8 @@
 export interface FilterOption<T extends string> {
   id: T;
   label: string;
-  count: number;
+  /** Omit where a count would not fit or help. */
+  count?: number;
 }
 
 interface FilterBarProps<T extends string> {
@@ -12,10 +13,12 @@ interface FilterBarProps<T extends string> {
 
 /**
  * Horizontal filter bar for views.
- * Format: LABEL (count) with active indicator.
+ * Format: LABEL (count), or LABEL alone, with active indicator.
  * Supports multi-select: tapping toggles individual filters,
  * "ALL" resets to show everything.
- * Dense display - NOT touch target sized.
+ * Dense display: the tap area reaches 12px above and below the label and
+ * halfway to its neighbours without changing how it looks. Padding does that,
+ * not a pseudo-element: Firefox ignores taps on a button's overflow.
  */
 export function FilterBar<T extends string>({
   options,
@@ -28,13 +31,18 @@ export function FilterBar<T extends string>({
         <button
           key={option.id}
           onClick={() => onChange(option.id)}
-          className={`pb-1 transition-colors ${
-            activeFilters.has(option.id)
-              ? 'text-prun-yellow border-b border-prun-yellow'
-              : 'text-apxm-text/70 hover:text-apxm-text'
-          }`}
+          className="group -mx-2 -my-3 px-2 py-3"
         >
-          {option.label} ({option.count})
+          <span
+            className={`block pb-1 transition-colors ${
+              activeFilters.has(option.id)
+                ? 'text-prun-yellow border-b border-prun-yellow'
+                : 'text-apxm-text/70 group-hover:text-apxm-text'
+            }`}
+          >
+            {option.label}
+            {option.count !== undefined && ` (${option.count})`}
+          </span>
         </button>
       ))}
     </div>

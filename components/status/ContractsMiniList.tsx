@@ -1,10 +1,13 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { useContractsStore } from '../../stores/entities/contracts';
-import { Card, SectionHeader, StateTile, type TileVariant } from '../shared';
+import { Panel, StateTile, type TileVariant } from '../shared';
 import { useGameState } from '../../stores/gameState';
 import { useConnectionStore } from '../../stores/connection';
 import { useConnectionStatus } from '../../hooks/useConnectionStatus';
 import type { PrunApi } from '../../types/prun-api';
+import { formatDeadline } from '../contracts/format';
+import { useTick } from '../../hooks/useTick';
+import { usePanelCollapse } from './usePanelCollapse';
 
 // Active statuses that need attention
 const ACTIVE_STATUSES: PrunApi.ContractStatus[] = ['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED'];
@@ -45,17 +48,6 @@ function getConditionTypeLabel(type: PrunApi.ContractConditionType): string {
   return labels[type] ?? type.toLowerCase().replace(/_/g, ' ');
 }
 
-function formatDeadline(dueDate: number): string {
-  const now = Date.now();
-  const diffMs = dueDate - now;
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-  if (diffDays < 0) return 'Overdue';
-  if (diffDays === 0) return 'Today';
-  if (diffDays === 1) return '1d';
-  return `${diffDays}d`;
-}
-
 function getDeadlineColor(dueDate: number | null): string {
   if (dueDate === null) return 'text-apxm-muted';
   const now = Date.now();
@@ -67,12 +59,15 @@ function getDeadlineColor(dueDate: number | null): string {
   return 'text-apxm-muted';
 }
 
-export function ContractsMiniList() {
+export function ContractsMiniList({ handle }: { handle?: ReactNode }) {
+  const collapse = usePanelCollapse('contracts');
   const { setActiveTab } = useGameState();
   const apexUnresponsive = useConnectionStore((s) => s.apexUnresponsive);
   const contractsLastUpdated = useContractsStore((s) => s.lastUpdated);
   const contractsFetched = useContractsStore((s) => s.fetched);
   const connectionStatus = useConnectionStatus();
+  // Deadlines render relative to now; re-render each minute
+  useTick(60000);
 
   const topContracts = useMemo(() => {
     const contracts = useContractsStore.getState().getAll();
@@ -124,18 +119,16 @@ export function ContractsMiniList() {
 
   if (topContracts.length === 0) {
     return (
-      <Card>
-        <SectionHeader title="Contracts" onViewAll={() => setActiveTab('contracts')} />
+      <Panel title="Contracts" onViewAll={() => setActiveTab('contracts')} handle={handle} {...collapse}>
         <p className={`text-xs ${apexUnresponsive && !contractsFetched ? 'text-status-critical' : 'text-apxm-muted'} ${emptyMessage.pulse ? 'animate-pulse' : ''}`}>
           {emptyMessage.text}
         </p>
-      </Card>
+      </Panel>
     );
   }
 
   return (
-    <Card>
-      <SectionHeader title="Contracts" onViewAll={() => setActiveTab('contracts')} />
+    <Panel title="Contracts" onViewAll={() => setActiveTab('contracts')} handle={handle} {...collapse}>
       <div className="space-y-0">
         {topContracts.map((contract) => {
           const tileConfig = statusTileConfig[contract.status];
@@ -148,13 +141,13 @@ export function ContractsMiniList() {
                 </div>
                 <div className="text-sm text-apxm-text truncate">{contract.partnerName}</div>
               </div>
-              <span className={`text-xs whitespace-nowrap ${getDeadlineColor(contract.dueDate)}`}>
-                {contract.dueDate ? formatDeadline(contract.dueDate) : '--'}
+              <span className={`font-mono text-xs whitespace-nowrap ${getDeadlineColor(contract.dueDate)}`}>
+                {formatDeadline(contract.dueDate)}
               </span>
             </div>
           );
         })}
       </div>
-    </Card>
+    </Panel>
   );
 }

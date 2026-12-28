@@ -1,4 +1,4 @@
-// Ported from refined-prun src/store/user-data.types.d.ts (claude/evaluate-axpm-port-yfUIl)
+// Ported from refined-prun src/store/user-data.types.d.ts
 // ACT-relevant subset only. Kept as a global `UserData` namespace to mirror the
 // rprun source so the ported runner files match verbatim.
 

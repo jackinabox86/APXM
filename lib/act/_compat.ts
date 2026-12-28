@@ -26,10 +26,10 @@ import {
   calculateWorkforceConsumption,
   getInventoryFromStores,
 } from '../../core/burn';
-import { useWarehouseStore } from '../../stores/warehouses';
+import { useWarehouseStore, type WarehouseLocation } from '../../stores/warehouses';
 import { useExchangeStore } from '../../stores/exchanges';
-import { useMaterialsStore } from '../../stores/entities/materials';
-import { useCxobStore } from '../../stores/cxob';
+import { useMaterialsStore, type MaterialInfo } from '../../stores/reference';
+import { useCxobStore, type CxobEntry } from '../../stores/cxob';
 import { warn } from '../debug/logger';
 
 export const sitesStore = {
@@ -165,12 +165,14 @@ export const warehousesStore = {
 };
 
 // Static mapping of CX exchange codes to their station entity naturalIds.
-// These are fundamental game constants — the 4 commodity exchanges in PrUn.
-const CX_STATION_NATURAL_IDS: Record<string, string> = {
+// These are fundamental game constants — the 6 commodity exchanges in PrUn.
+export const CX_STATION_NATURAL_IDS: Record<string, string> = {
   AI1: 'ANT',  // Antares Industrial Exchange
   CI1: 'BEN',  // Benten Commodity Exchange
   NC1: 'MOR',  // Moria Transit Exchange
   IC1: 'HRT',  // Hort Trade Center
+  CI2: 'ARC',  // Arclight Commodity Exchange
+  NC2: 'HUB',  // Hubur Commodity Exchange
 };
 
 export const exchangesStore = {
@@ -184,19 +186,22 @@ export const exchangesStore = {
   },
 };
 
-export type Material = import('../../types/prun-api').PrunApi.Material;
+// The engine only reads ticker/weight/volume (cargo-fit checks and totals).
+// The reference store is filled by the game's own material list at login and by
+// FIO before that; MaterialInfo carries exactly the fields the engine needs.
+export type Material = MaterialInfo;
 
 export const materialsStore = {
   getByTicker(ticker: string): Material | undefined {
-    return useMaterialsStore.getState().getByTicker(ticker);
+    // Reference store keys are uppercase tickers.
+    return useMaterialsStore.getState().getById(ticker.toUpperCase());
   },
 };
 
 export type CXOrder = import('../../types/prun-api').PrunApi.CXOrder;
-export type CXOrderBook = import('../../types/prun-api').PrunApi.CXOrderBook;
 
 export const cxobStore = {
-  getByTicker(cxTicker: string): CXOrderBook | undefined {
+  getByTicker(cxTicker: string): CxobEntry | undefined {
     return useCxobStore.getState().getByTicker(cxTicker);
   },
 };
@@ -245,10 +250,11 @@ export function waitUntil(
     const interval = setInterval(() => {
       if (condition()) {
         clearInterval(interval);
+        clearTimeout(timeout);
         resolve();
       }
     }, intervalMs);
-    setTimeout(() => {
+    const timeout = setTimeout(() => {
       clearInterval(interval);
       reject(new Error('waitUntil timed out'));
     }, timeoutMs);

@@ -1,5 +1,5 @@
 // Ported verbatim from refined-prun src/features/XIT/ACT/shared-types.ts
-// (claude/evaluate-axpm-port-yfUIl). Import path updated for APXM layout.
+// Import path updated for APXM layout.
 // Vue's `Component` type is intentionally not referenced — the registry now
 // stores generic editor handles instead.
 
@@ -58,7 +58,9 @@ export interface ActionStepExecuteContext<T> extends ActionRunnerContext<T> {
   skip: () => void;
   fail: (message?: string) => void;
   assert: AssertFn;
-  requestTile: (Command: string) => Promise<PrunTile | undefined>;
+  // Never resolves without a tile: a failed open stops the run and unwinds
+  // the step instead.
+  requestTile: (Command: string) => Promise<PrunTile>;
 }
 
 export const configurableValue = 'Configure on Execution';

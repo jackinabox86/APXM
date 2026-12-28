@@ -3,6 +3,5 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "lib": ["DOM", "DOM.Iterable", "ESNext"]
-  },
-  "exclude": ["shell", "packages", ".output"]
+  }
 }

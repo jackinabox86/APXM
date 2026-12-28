@@ -97,6 +97,13 @@ export function createEntityStore<T>(
   } | null = null;
   let shadowDirty = false;
 
+  // selectId throws on non-objects (e.g. a null in a list); one bad item must
+  // not drop the rest, so guard before calling it.
+  const idOf = (item: T): string | undefined => {
+    if (typeof item !== 'object' || item === null) return undefined;
+    return selectId(item);
+  };
+
   const store = create<EntityStore<T>>((set, get) => ({
     // State
     entities: new Map<string, T>(),
@@ -113,7 +120,12 @@ export function createEntityStore<T>(
     setAll: (items: T[]) => {
       const entities = new Map<string, T>();
       for (const item of items) {
-        entities.set(selectId(item), item);
+        const id = idOf(item);
+        if (id === undefined || id === null || id === '') {
+          warn(`${_name}: entity missing ID, discarding`);
+          continue;
+        }
+        entities.set(id, item);
       }
       if (shadow) {
         shadow.entities = entities;
@@ -124,12 +136,17 @@ export function createEntityStore<T>(
     },
 
     setOne: (item: T) => {
+      const id = idOf(item);
+      if (id === undefined || id === null || id === '') {
+        warn(`${_name}: entity missing ID, discarding`);
+        return;
+      }
       if (shadow) {
-        shadow.entities.set(selectId(item), item);
+        shadow.entities.set(id, item);
         shadowDirty = true;
       } else {
         const entities = new Map(get().entities);
-        entities.set(selectId(item), item);
+        entities.set(id, item);
         set({ entities, lastUpdated: Date.now() });
       }
     },
@@ -137,13 +154,23 @@ export function createEntityStore<T>(
     setMany: (items: T[]) => {
       if (shadow) {
         for (const item of items) {
-          shadow.entities.set(selectId(item), item);
+          const id = idOf(item);
+          if (id === undefined || id === null || id === '') {
+            warn(`${_name}: entity missing ID, discarding`);
+            continue;
+          }
+          shadow.entities.set(id, item);
         }
         shadowDirty = true;
       } else {
         const entities = new Map(get().entities);
         for (const item of items) {
-          entities.set(selectId(item), item);
+          const id = idOf(item);
+          if (id === undefined || id === null || id === '') {
+            warn(`${_name}: entity missing ID, discarding`);
+            continue;
+          }
+          entities.set(id, item);
         }
         set({ entities, lastUpdated: Date.now() });
       }
@@ -270,6 +297,13 @@ export function createEntityStore<T>(
       // TTL check — discard if cache is too old
       const ttl = persist.ttlMs ?? CACHE_TTL_MS;
       if (Date.now() - entry.cachedAt > ttl) return false;
+
+      // Re-check dataSource here, after the async storage read, not before
+      // it. A login-burst websocket batch (or an FIO fetch) can land during
+      // that await; if it did, live data has already replaced whatever was
+      // here when rehydrate() was called, and cache must not clobber it.
+      const currentSource = store.getState().dataSource;
+      if (currentSource === 'websocket' || currentSource === 'fio') return false;
 
       // Rehydrate into store
       const entities = new Map<string, T>(Object.entries(entry.entities));

@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useCxobStore } from '../cxob';
 import { initMessageHandlers, processMessage } from '../message-handlers';
-import { cxobStore } from '../../lib/act/_compat';
 import type { ProcessedMessage } from '@prun/link';
 
 function dispatch(messageType: string, payload: unknown): void {
@@ -32,15 +31,10 @@ describe('cxob store', () => {
     expect(useCxobStore.getState().getByTicker('DW.CI1')).toBeUndefined();
   });
 
-  it('_compat cxobStore.getByTicker delegates to real store', () => {
-    expect(cxobStore.getByTicker('RAT.CI1')).toBeUndefined();
-
-    useCxobStore.getState().setOrderBook('RAT.CI1', {
-      sellingOrders: [{ amount: 50, limit: { amount: 300 } }],
-      buyingOrders: [],
-    });
-
-    expect(cxobStore.getByTicker('RAT.CI1')?.sellingOrders[0].amount).toBe(50);
+  it('stamps each book with when it was received', () => {
+    const before = Date.now();
+    useCxobStore.getState().setOrderBook('RAT.CI1', { sellingOrders: [], buyingOrders: [] });
+    expect(useCxobStore.getState().getByTicker('RAT.CI1')?.receivedAt).toBeGreaterThanOrEqual(before);
   });
 
   it('COMEX_BROKER_DATA (ticker + exchange object) populates the store', () => {
@@ -49,14 +43,12 @@ describe('cxob store', () => {
       exchange: { code: 'CI1' },
       sellingOrders: [
         { amount: 200, limit: { amount: 280 } },
-        { amount: null, limit: { amount: 300 } },
+        { amount: null, limit: { amount: 300 } }, // market maker: infinite
       ],
-      buyingOrders: [
-        { amount: 100, limit: { amount: 260 } },
-      ],
+      buyingOrders: [{ amount: 100, limit: { amount: 260 } }],
     });
 
-    const book = cxobStore.getByTicker('RAT.CI1');
+    const book = useCxobStore.getState().getByTicker('RAT.CI1');
     expect(book).toBeDefined();
     expect(book!.sellingOrders).toHaveLength(2);
     expect(book!.sellingOrders[0].amount).toBe(200);
@@ -72,7 +64,7 @@ describe('cxob store', () => {
       buyingOrders: [],
     });
 
-    expect(cxobStore.getByTicker('DW.NC1')?.sellingOrders[0].amount).toBe(500);
+    expect(useCxobStore.getState().getByTicker('DW.NC1')?.sellingOrders[0].amount).toBe(500);
   });
 
   it('COMEX_BROKER_DATA (material object) populates the store', () => {
@@ -83,6 +75,60 @@ describe('cxob store', () => {
       buyingOrders: [],
     });
 
-    expect(cxobStore.getByTicker('FE.AI1')?.sellingOrders[0].limit.amount).toBe(100);
+    expect(useCxobStore.getState().getByTicker('FE.AI1')?.sellingOrders[0].limit.amount).toBe(100);
+  });
+
+  it('COMEX_BROKER_DATA with a full CX ticker derives the exchange code', () => {
+    dispatch('COMEX_BROKER_DATA', {
+      ticker: 'H2O.IC1',
+      sellingOrders: [{ amount: 5, limit: { amount: 40 } }],
+      buyingOrders: [],
+    });
+
+    expect(useCxobStore.getState().getByTicker('H2O.IC1')?.sellingOrders[0].amount).toBe(5);
+  });
+
+  it('COMEX_BROKER_DATA teaches the exchange store the code → station mapping', async () => {
+    const { useExchangeStore } = await import('../exchanges');
+    useExchangeStore.getState().clear();
+
+    dispatch('COMEX_BROKER_DATA', {
+      ticker: 'RAT',
+      exchangeCode: 'CI1',
+      address: {
+        lines: [
+          { type: 'SYSTEM', entity: { naturalId: 'CI' } },
+          { type: 'STATION', entity: { naturalId: 'BEN' } },
+        ],
+      },
+      sellingOrders: [],
+      buyingOrders: [],
+    });
+
+    expect(useExchangeStore.getState().getNaturalIdFromCode('CI1')).toBe('BEN');
+  });
+
+  it('COMEX_BROKER_DATA falls back to itemCount for the order amount', () => {
+    dispatch('COMEX_BROKER_DATA', {
+      ticker: 'RAT',
+      exchangeCode: 'CI1',
+      sellingOrders: [{ itemCount: 42, limit: { amount: 120 } }],
+      buyingOrders: [],
+    });
+
+    expect(useCxobStore.getState().getByTicker('RAT.CI1')?.sellingOrders[0].amount).toBe(42);
+  });
+
+  it('COMEX_BROKER_DATA drops orders without a numeric limit', () => {
+    dispatch('COMEX_BROKER_DATA', {
+      ticker: 'RAT',
+      exchangeCode: 'CI1',
+      sellingOrders: [{ amount: 10 }, { amount: 20, limit: { amount: 115 } }],
+      buyingOrders: [],
+    });
+
+    const book = useCxobStore.getState().getByTicker('RAT.CI1');
+    expect(book!.sellingOrders).toHaveLength(1);
+    expect(book!.sellingOrders[0].limit.amount).toBe(115);
   });
 });

@@ -3,9 +3,10 @@
 ## Layout
 
 - `App.tsx` — Root; toggles shadow host visibility, manages APEX overlay, handles #container offset
-- `layout/AppShell.tsx` — Tab-based navigation (Status/Bases/Fleet/Contracts/Settings)
+- `layout/AppShell.tsx` — Tab-based navigation (Status/Base/Fleet/Inv/Conts); an open BURNACT/REPAIRACT form, Notifications or Settings replaces the tab content
 - `layout/TabBar.tsx` — Mobile tab switcher
-- `layout/Header.tsx` — Title bar with connection status
+- `layout/Header.tsx` — Bases-refreshed count and refresh-next-base button over connection status; settings, notifications, APEX
+- `layout/DetailSheet.tsx` — Pull-up sheet for a base, ship, store or contract; base sheets carry the BURNACT and REPAIRACT buttons
 - `layout/FloatingReturn.tsx` — Floating "Return to APEX" button
 
 ## Feature Views
@@ -18,19 +19,22 @@
 
 ## Burn Status
 
-- `burn/BurnSummaryList.tsx` — Base burn list (production input/output, workforce consumption)
-- `burn/SiteBurnCard.tsx` — Single base burn card
+- `burn/SiteBurnCard.tsx` — One base's row, and the column header above the rows
 - `burn/BurnRow.tsx` — Material-level burn row
 - `burn/BurnBadge.tsx` — Urgency indicator (critical/warning/ok/surplus)
 - `burn/DataSourceBadge.tsx` — Shows data source (WebSocket vs FIO vs cache)
 
+## BURNACT and REPAIRACT
+
+- `act/ActView.tsx` — The form, Preview / Execute, and the runner's buttons and log. Unmounting it cancels a run
+- `act/act-package.ts` — Turns the form into the buy-then-transfer package the engine in `lib/act/` runs
+
 ## Shared
 
-- `shared/Card.tsx` — Reusable card wrapper
+- `shared/Panel.tsx` — `Card` (bracketed surface) and `Panel` (Card with a title row)
 - `shared/MaterialTile.tsx` — Material display (name, amount, color)
 - `shared/ProgressBar.tsx` — Visual progress indicator
-- `shared/StatusDot.tsx` — Connection/urgency status dot
-- `shared/SectionHeader.tsx` — Section divider
+- `shared/ConnectionStatusBadge.tsx` — Connection state and data age
 
 ## Core Logic (`core/`)
 
@@ -46,13 +50,10 @@ Key functions:
 
 ## Utilities (`lib/`)
 
-- `buffer-opener.ts` — Opens APEX buffers (BS, INV, PROD, etc.) via postMessage
 - `buffer-refresh/` — Batch refresh logic (navigates through forms via buffer commands)
 - `material-colors.ts` — Material → CSS color mapping (burn urgency, production type)
 - `material-categories.ts` — Material taxonomy (food, fuel, etc.)
-- `material-lookup.ts` — Ticker → full name
+- `material-lookup.ts` — Ticker → category
 - `fio/` — FIO REST API integration (game data: materials, recipes, planets)
-- `desktop-bridge/` — postMessage communication with Helm shell
-- `rprun-detect.ts` — Detects refined-prun and offers ACTS integration
 - `diagnostics.ts` — Debug overlay for troubleshooting
 - `address.ts` — Game location parsing (system/planet/station)

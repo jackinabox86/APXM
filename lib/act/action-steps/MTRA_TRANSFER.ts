@@ -90,16 +90,12 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
       tile = { anchor };
       setStatus('Reusing MTRA buffer...');
     } else {
-      const newTile = await requestTile(command);
-      if (!newTile) return;
-      tile = newTile;
+      tile = await requestTile(command);
       lastMtraCommand = command;
     }
 
     setStatus('Setting up MTRA buffer...');
     const container = await $(tile.anchor, C.MaterialSelector.container);
-    console.log('[MTRA] C.MaterialSelector:', JSON.stringify(C.MaterialSelector));
-    console.log('[MTRA] container found:', !!container);
 
     // Bring the buffer on-screen for material selection: WebKit won't focus or
     // deliver input events to elements that are off-screen or visibility:hidden.
@@ -146,7 +142,6 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
     const transferButton = allBtns.find(
       btn => btn.textContent?.trim().toUpperCase() === 'TRANSFER',
     );
-    console.log('[MTRA] transferButton found:', !!transferButton, 'all btn texts:', allBtns.map(b => b.textContent?.trim()));
 
     await waitAct();
 

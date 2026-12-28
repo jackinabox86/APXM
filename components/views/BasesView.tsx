@@ -1,54 +1,39 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { DataGate, type RequiredStore } from '../shared';
-import { SiteBurnCard } from '../burn/SiteBurnCard';
-import { useSiteBurns, sortByUrgency } from '../burn/useSiteBurns';
+import { useMemo } from 'react';
+import { FilterBar, type FilterOption, DataGate, type RequiredStore } from '../shared';
+import { SiteBurnCard, SiteBurnHeader } from '../burn/SiteBurnCard';
+import { useRepairStatus, useProdStatuses } from '../burn';
+import { useFilteredBurns, type BurnFilter } from './hooks';
 import { useSitesStore } from '../../stores/entities/sites';
 import { useGameState } from '../../stores/gameState';
-import { useRepairStatus } from '../repair/useRepairStatus';
-import { useProductionStore, getProductionBySiteId } from '../../stores/entities/production';
+
+// UI label mapping: internal type → display
+const filterLabels: Record<BurnFilter, string> = {
+  critical: 'RED',
+  warning: 'YELLOW',
+  ok: 'GREEN',
+  all: 'ALL',
+};
 
 /**
- * Full burn view showing all sites sorted by urgency.
- * BURN tab content.
+ * Full burn view showing all sites with filtering by urgency. BURN tab content.
+ * (The empire-wide rollup now lives as a collapsible panel on the Status tab.)
  */
 export function BasesView() {
-  const { setActiveTab, setActiveActPlanet, focusedSiteId, setFocusedSiteId } = useGameState();
-  const allBurns = useSiteBurns();
-  const summaries = sortByUrgency(allBurns);
-
-  // Capture the focused site on first render, then clear it from global state
-  // so navigating away and back doesn't re-expand the same card.
-  const initialFocusRef = useRef(focusedSiteId);
-  useEffect(() => {
-    if (focusedSiteId !== null) setFocusedSiteId(null);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const sitesFetched = useSitesStore((s) => s.fetched);
-
+  // Filter selection lives in gameState so it survives tab switches;
+  // the toggle rules (ALL reset, empty→ALL, full-set→ALL) live with it.
+  const activeFilters = useGameState((s) => s.burnFilters);
+  const toggleBurnFilter = useGameState((s) => s.toggleBurnFilter);
   const repairStatuses = useRepairStatus();
+  const prodStatuses = useProdStatuses();
   const repairBySite = useMemo(
-    () => new Map(repairStatuses.map((r) => [r.siteId, r.oldestBuildingAgeDays])),
+    () => new Map(repairStatuses.map((r) => [r.siteId, r])),
     [repairStatuses]
   );
+  // Filter tiers are worst-of-three (burn/repair/prod, #37), so the maps
+  // feeding the card indicators also feed the filter classification.
+  const { summaries, counts } = useFilteredBurns(activeFilters, repairBySite, prodStatuses);
 
-  const productionFetched = useProductionStore((s) => s.fetched);
-  const productionLastUpdated = useProductionStore((s) => s.lastUpdated);
-  const prodStatusBySite = useMemo(() => {
-    const map = new Map<string, boolean | null>();
-    for (const site of summaries) {
-      if (!productionFetched) {
-        map.set(site.siteId, null);
-      } else {
-        const lines = getProductionBySiteId(site.siteId);
-        map.set(site.siteId, lines.length > 0 && lines.every(
-          (line) => line.orders.some((o) => o.started !== null && !o.halted)
-        ));
-      }
-    }
-    return map;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summaries, productionFetched, productionLastUpdated]);
+  const sitesFetched = useSitesStore((s) => s.fetched);
 
   // Only gate on sites — workforce, production, and storage populate
   // incrementally via buffer refresh or APEX navigation. The burn cards
@@ -57,22 +42,36 @@ export function BasesView() {
     { fetched: sitesFetched, name: 'bases', canFio: true },
   ];
 
+  // Build filter options from counts
+  const filterOptions: FilterOption<BurnFilter>[] = [
+    { id: 'critical', label: filterLabels.critical, count: counts.critical },
+    { id: 'warning', label: filterLabels.warning, count: counts.warning },
+    { id: 'ok', label: filterLabels.ok, count: counts.ok },
+    { id: 'all', label: filterLabels.all, count: counts.all },
+  ];
+
   return (
     <DataGate requiredStores={requiredStores}>
       <div className="space-y-3">
-        <div className="space-y-2">
-          {summaries.map((summary) => (
-            <SiteBurnCard
-              key={summary.siteId}
-              summary={summary}
-              defaultExpanded={summary.siteId === initialFocusRef.current}
-              repairAgeDays={repairBySite.get(summary.siteId) ?? null}
-              prodStatus={prodStatusBySite.get(summary.siteId) ?? null}
-              onResClick={(siteId) => { setActiveActPlanet(siteId); setActiveTab('burnact'); }}
-              onRepClick={(siteId) => { setActiveActPlanet(siteId); setActiveTab('repairact'); }}
-            />
-          ))}
-        </div>
+        <FilterBar options={filterOptions} activeFilters={activeFilters} onChange={toggleBurnFilter} />
+
+        {summaries.length === 0 ? (
+          <p className="text-sm text-apxm-muted py-4 text-center">
+            No bases match the selected filter
+          </p>
+        ) : (
+          <div className="space-y-1">
+            <SiteBurnHeader />
+            {summaries.map((summary) => (
+              <SiteBurnCard
+                key={summary.siteId}
+                summary={summary}
+                repairAgeDays={repairBySite.get(summary.siteId)?.oldestBuildingAgeDays ?? null}
+                prodStatus={prodStatuses.get(summary.siteId) ?? null}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </DataGate>
   );

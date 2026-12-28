@@ -9,6 +9,7 @@ import {
 } from '../shared-types';
 import { Logger } from './logger';
 import {
+  CX_STATION_NATURAL_IDS,
   warehousesStore,
   exchangesStore,
   storagesStore,
@@ -161,11 +162,14 @@ export class StepGenerator {
 
 function generateState() {
   const war = {} as Record<string, Record<string, number>>;
-  for (const ticker of ['AI1', 'CI1', 'IC1', 'NC1']) {
+  for (const ticker of Object.keys(CX_STATION_NATURAL_IDS)) {
     war[ticker] = {};
     const naturalId = exchangesStore.getNaturalIdFromCode(ticker);
-    const warehouse = warehousesStore.getByEntityNaturalId(naturalId);
-    const inv = storagesStore.getById(warehouse?.storeId);
+    // Having no warehouse at an exchange is normal, so check before resolving:
+    // resolveStoreId logs diagnostics when it misses.
+    const hasWarehouse = warehousesStore.getByEntityNaturalId(naturalId) !== undefined;
+    const storeId = hasWarehouse ? warehousesStore.resolveStoreId(naturalId)?.storeId : undefined;
+    const inv = storagesStore.getById(storeId);
 
     if (inv) {
       for (const mat of inv.items) {

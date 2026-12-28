@@ -14,9 +14,8 @@
 
 import type { BufferRefreshOptions, BufferRefreshStep } from './types';
 import { useRefreshState } from '../../stores/refreshState';
-import { useSitesStore, useStorageStore, useWorkforceStore } from '../../stores/entities';
-import { useSiteSourceStore } from '../../stores/site-data-sources';
-import { warn, error } from '../debug/logger';
+import { useSitesStore } from '../../stores/entities';
+import { isBurnDataLive, useSiteSourceStore } from '../../stores/site-data-sources';
 import {
   getContainer,
   isAtStacksTopLevel,
@@ -25,14 +24,16 @@ import {
   applyRefreshHide,
   restoreContainerStyles,
   findBufferStackHeader,
+  findBackNav,
   findAddNewCardButton,
   getCommandInput,
   findCreateButton,
   findCancelButton,
-  findCardByCommand,
   setInputValue,
   waitForElement,
 } from './dom-helpers';
+import { acquireActionLock, releaseActionLock } from '../act/action-lock';
+import { openCardList, deleteLastCardMatching, exitEditMode, findCardRows, findNewCardByCommand } from '../buffer-cards';
 
 export class BufferRefreshError extends Error {
   constructor(
@@ -44,43 +45,19 @@ export class BufferRefreshError extends Error {
   }
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Resolve as soon as storage or workforce store data updates (indicating the
- * server has responded to the BS buffer request), or after timeoutMs — whichever
- * comes first. Subscriptions are set up before the card is clicked so a fast
- * server response is never missed.
- *
- * Snapshots must be taken before the card click and passed in so that a response
- * that arrives between click and subscription setup still gets caught on the
- * initial store-state check inside each subscriber.
- */
-function waitForServerResponse(
-  timeoutMs: number,
-  storageSnapshotMs: number | null,
-  workforceSnapshotMs: number | null
-): Promise<void> {
-  return new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      unsubStorage();
-      unsubWorkforce();
-      resolve();
+/** Resolves true once the base's workforce and production are both live, false on timeout. */
+function waitForBurnData(siteId: string, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (arrived: boolean) => {
+      clearTimeout(timer);
+      unsubscribe();
+      resolve(arrived);
     };
-
-    const unsubStorage = useStorageStore.subscribe((state) => {
-      if (state.lastUpdated !== storageSnapshotMs) finish();
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    const unsubscribe = useSiteSourceStore.subscribe(() => {
+      if (isBurnDataLive(siteId)) finish(true);
     });
-    const unsubWorkforce = useWorkforceStore.subscribe((state) => {
-      if (state.lastUpdated !== workforceSnapshotMs) finish();
-    });
-
-    setTimeout(finish, timeoutMs);
+    if (isBurnDataLive(siteId)) finish(true);
   });
 }
 
@@ -102,29 +79,69 @@ export function buildBufferCommand(siteId: string): string {
       }
     }
   }
-  warn(`BufferRefresh: could not resolve planet code for site ${siteId}`);
+  console.warn(`[APXM BufferRefresh] Could not resolve planet code for site ${siteId}`);
   return `BS ${siteId}`;
 }
 
 /**
  * Execute a single buffer refresh: open a BS buffer to populate stores.
  *
+ * Takes the shared action lock — the refresh drives the same #container as
+ * contract/ship actions. Returns false without touching the DOM or the
+ * site's refresh status when another action holds the lock: busy is not a
+ * failure, so the card keeps showing whatever it showed before.
+ */
+export async function executeBufferRefresh(options: BufferRefreshOptions): Promise<boolean> {
+  if (!acquireActionLock()) {
+    console.warn('[APXM BufferRefresh] another action is running; refresh skipped');
+    return false;
+  }
+  try {
+    return await runBufferRefresh(options);
+  } finally {
+    releaseActionLock();
+  }
+}
+
+/**
+ * The refresh sequence itself. Caller must hold the action lock.
+ *
+ * APEX asks the server for a base's workforce and production only the first
+ * time its buffer is opened after a page load. Once both have arrived there is
+ * nothing more to fetch, so a repeat refresh succeeds without touching APEX.
+ *
  * Returns true on success, false on failure. Always restores container
  * styles in the finally block — no visual leak on error.
  */
-export async function executeBufferRefresh(options: BufferRefreshOptions): Promise<boolean> {
-  const { siteId, command, stepTimeoutMs = 1500 } = options;
+export async function runBufferRefresh(options: BufferRefreshOptions): Promise<boolean> {
+  const {
+    siteId,
+    command,
+    stepTimeoutMs = 1500,
+    apexLoadTimeoutMs = 10000,
+    dataTimeoutMs = 10000,
+  } = options;
   const store = useRefreshState.getState();
 
-  const container = getContainer();
+  if (isBurnDataLive(siteId)) {
+    store.updateSiteStatus(siteId, 'success');
+    return true;
+  }
+
+  store.updateSiteStatus(siteId, 'loading');
+
+  const container = await waitForElement(getContainer, apexLoadTimeoutMs);
   if (!container) {
-    error('BufferRefresh: #container not found');
+    console.error('[APXM BufferRefresh] #container not found');
     store.updateSiteStatus(siteId, 'error');
     return false;
   }
 
   // Save styles before any manipulation
   const saved = saveContainerStyles(container);
+  // Set once the card exists — the finally sweep deletes it (#84: refresh
+  // cards are server-synced litter just like the ACT navigator's).
+  let cardCreated = false;
 
   try {
     // Step 1: Ensure we're at the stacks top level.
@@ -133,14 +150,14 @@ export async function executeBufferRefresh(options: BufferRefreshOptions): Promi
     if (!isAtStacksTopLevel()) {
       const header = await waitForElement(findBufferStackHeader, stepTimeoutMs);
       if (!header) {
+        // Neither the header nor a way back means APEX is still loading.
+        await waitForElement(() => findBufferStackHeader() ?? findBackNav(), apexLoadTimeoutMs);
         const reached = await navigateToStacksTopLevel(stepTimeoutMs);
         if (!reached) {
           throw new BufferRefreshError('precondition', 'Could not navigate back to stacks top level');
         }
       }
     }
-
-    store.updateSiteStatus(siteId, 'loading');
 
     // Step 2-3: Hide container off-screen
     applyRefreshHide(container);
@@ -175,34 +192,34 @@ export async function executeBufferRefresh(options: BufferRefreshOptions): Promi
     if (!createBtn) {
       throw new BufferRefreshError('click-create', 'CREATE button not found');
     }
+    // Only a row added by our CREATE counts: a user's existing card for the
+    // same command must never be opened and then deleted at cleanup.
+    const rowsBeforeCreate = findCardRows().length;
     createBtn.click();
 
     // Step 10: Wait for the new card to appear
     const card = await waitForElement(
-      () => findCardByCommand(command),
+      () => findNewCardByCommand(command, rowsBeforeCreate),
       stepTimeoutMs
     );
     if (!card) {
       throw new BufferRefreshError('wait-card', `Card for "${command}" did not appear`);
     }
+    cardCreated = true;
 
-    // Step 11: Snapshot store timestamps, then click the card.
-    // Snapshots taken first so a very fast server response isn't missed.
-    const storageSnapshot = useStorageStore.getState().lastUpdated;
-    const workforceSnapshot = useWorkforceStore.getState().lastUpdated;
+    // Step 11: Click the card to trigger the server data request
     card.click();
 
-    // Step 12: Wait for server response via store update, 800ms fallback.
-    // BS buffer triggers STORAGE_STORAGES (and optionally workforce) messages;
-    // resolving on the first store update is ~4-5x faster than a fixed sleep.
-    await waitForServerResponse(800, storageSnapshot, workforceSnapshot);
+    // Step 12: Done when the data itself has arrived, not after a fixed time
+    if (!(await waitForBurnData(siteId, dataTimeoutMs))) {
+      throw new BufferRefreshError('wait-data', `No complete burn data arrived for "${command}"`);
+    }
 
     store.updateSiteStatus(siteId, 'success');
-    useSiteSourceStore.getState().markSite(siteId, 'websocket');
     return true;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    error('BufferRefresh:', msg);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error('[APXM BufferRefresh]', msg);
     store.updateSiteStatus(siteId, 'error');
     return false;
   } finally {
@@ -214,6 +231,24 @@ export async function executeBufferRefresh(options: BufferRefreshOptions): Promi
     // Iterative — handles multi-level depth (e.g., PROD buffer → buffer list → stacks).
     if (!isAtStacksTopLevel()) {
       await navigateToStacksTopLevel(stepTimeoutMs);
+    }
+
+    // Delete the card this run created (#84). Best-effort — a failed sweep
+    // never blocks restoring APEX.
+    if (cardCreated) {
+      try {
+        if (await openCardList()) {
+          if (!(await deleteLastCardMatching(command))) {
+            console.warn(`[APXM BufferRefresh] could not delete created card "${command}"`);
+          }
+          await exitEditMode();
+          if (!isAtStacksTopLevel()) {
+            await navigateToStacksTopLevel(stepTimeoutMs);
+          }
+        }
+      } catch (cleanupError) {
+        console.warn('[APXM BufferRefresh] card cleanup failed:', cleanupError);
+      }
     }
 
     // Always restore container styles — no visual leak

@@ -18,7 +18,41 @@ import type {
   FioStorageItem,
   FioSite,
   FioSiteBuilding,
+  FioMaterial,
+  FioExchangeEntry,
 } from './types';
+import type { MaterialInfo, CxEntry } from '../../stores/reference';
+import { warn } from '../debug/logger';
+
+/**
+ * Maps a FIO response array through a per-item transform at the trust boundary.
+ *
+ * FIO is an external API; its payloads are hostile until validated:
+ *  - a non-array top level is logged and yields an empty result instead of throwing
+ *  - an item whose transform throws (e.g. a missing nested array) is skipped, not fatal
+ *
+ * This degrades gracefully — one malformed record can't drop the whole fetch —
+ * while keeping each skip discoverable via the diagnostics log.
+ */
+function mapFioArray<T, R>(
+  label: string,
+  data: unknown,
+  transform: (item: T) => R
+): R[] {
+  if (!Array.isArray(data)) {
+    warn(`FIO ${label}: expected array, received ${typeof data} — dropping response`);
+    return [];
+  }
+  const out: R[] = [];
+  data.forEach((item, index) => {
+    try {
+      out.push(transform(item as T));
+    } catch (err) {
+      warn(`FIO ${label}: skipped malformed record at index ${index}:`, err);
+    }
+  });
+  return out;
+}
 
 // ============================================================================
 // Workforce Transforms
@@ -41,6 +75,9 @@ function transformWorkforceNeed(fioNeed: FioWorkforceNeed): PrunApi.Need {
     satisfaction: fioNeed.Satisfaction,
     unitsPerInterval: fioNeed.UnitsPerInterval,
     unitsPer100: fioNeed.UnitsPerOneHundred,
+    // FIO does not expose the allocation; burn degrades to store-only for
+    // FIO-sourced workforce (pre-#102 behaviour).
+    remainingAllocation: 0,
   };
 }
 
@@ -80,8 +117,8 @@ export function transformWorkforce(fioWorkforce: FioWorkforce): WorkforceEntity 
   };
 }
 
-export function transformAllWorkforce(fioWorkforces: FioWorkforce[]): WorkforceEntity[] {
-  return fioWorkforces.map(transformWorkforce);
+export function transformAllWorkforce(fioWorkforces: unknown): WorkforceEntity[] {
+  return mapFioArray('workforce', fioWorkforces, transformWorkforce);
 }
 
 // ============================================================================
@@ -178,9 +215,9 @@ export function transformProductionLine(
 }
 
 export function transformAllProduction(
-  fioLines: FioProductionLine[]
+  fioLines: unknown
 ): PrunApi.ProductionLine[] {
-  return fioLines.map(transformProductionLine);
+  return mapFioArray('production', fioLines, transformProductionLine);
 }
 
 // ============================================================================
@@ -247,13 +284,33 @@ export function transformStorage(fioStorage: FioStorage): PrunApi.Store {
   };
 }
 
-export function transformAllStorage(fioStorages: FioStorage[]): PrunApi.Store[] {
-  return fioStorages.map(transformStorage);
+export function transformAllStorage(fioStorages: unknown): PrunApi.Store[] {
+  return mapFioArray('storage', fioStorages, transformStorage);
 }
 
 // ============================================================================
 // Site Transforms
 // ============================================================================
+
+/**
+ * DOMAIN RULE: FIO has no building category, so it is derived from the ticker.
+ * Source: FIO /building/allbuildings checked 2026-10-17 against the game's own
+ * names (coreModule, habitation*, storageFacility/Small/Big/Volume/Weight).
+ * Resource extractors stay PRODUCTION: both kinds are repairable, so the
+ * distinction doesn't matter here.
+ */
+const FIO_CORE_TICKERS = new Set(['CM']);
+const FIO_HABITATION_TICKERS = new Set([
+  'HB1', 'HB2', 'HB3', 'HB4', 'HB5', 'HBB', 'HBC', 'HBM', 'HBL',
+]);
+const FIO_STORAGE_TICKERS = new Set(['STO', 'STA', 'STE', 'STV', 'STW']);
+
+function fioBuildingType(ticker: string): PrunApi.Platform['module']['type'] {
+  if (FIO_CORE_TICKERS.has(ticker)) return 'CORE';
+  if (FIO_HABITATION_TICKERS.has(ticker)) return 'HABITATION';
+  if (FIO_STORAGE_TICKERS.has(ticker)) return 'STORAGE';
+  return 'PRODUCTION';
+}
 
 function transformSiteBuilding(fioBuilding: FioSiteBuilding): PrunApi.Platform {
   return {
@@ -265,7 +322,7 @@ function transformSiteBuilding(fioBuilding: FioSiteBuilding): PrunApi.Platform {
       reactorId: fioBuilding.BuildingId,
       reactorName: fioBuilding.BuildingName,
       reactorTicker: fioBuilding.BuildingTicker,
-      type: 'PRODUCTION', // FIO doesn't distinguish, default to PRODUCTION
+      type: fioBuildingType(fioBuilding.BuildingTicker),
     },
     area: 0, // FIO doesn't provide this
     creationTime: { timestamp: fioBuilding.BuildingCreated },
@@ -339,6 +396,70 @@ export function transformSite(fioSite: FioSite): PrunApi.Site {
   };
 }
 
-export function transformAllSites(fioSites: FioSite[]): PrunApi.Site[] {
-  return fioSites.map(transformSite);
+export function transformAllSites(fioSites: unknown): PrunApi.Site[] {
+  return mapFioArray('sites', fioSites, transformSite);
+}
+
+// ============================================================================
+// Public Reference Data Transforms
+// ============================================================================
+
+/**
+ * Transforms a FIO material record to the reference store shape.
+ * Flat records can't throw on field access, so the identity fields are
+ * checked explicitly — that is what lets mapFioArray skip a malformed
+ * record instead of storing a half-empty one.
+ */
+export function transformMaterial(fio: FioMaterial): MaterialInfo {
+  // Refuel and load-cargo divide by these, so a missing one must not become NaN
+  if (
+    typeof fio.Ticker !== 'string' ||
+    typeof fio.Name !== 'string' ||
+    !Number.isFinite(fio.Weight) ||
+    !(fio.Weight > 0) ||
+    !Number.isFinite(fio.Volume) ||
+    !(fio.Volume > 0)
+  ) {
+    throw new Error('material record missing Ticker/Name/Weight/Volume');
+  }
+  return {
+    ticker: fio.Ticker,
+    name: fio.Name,
+    category: fio.CategoryName,
+    weight: fio.Weight,
+    volume: fio.Volume,
+  };
+}
+
+export function transformAllMaterials(data: unknown): MaterialInfo[] {
+  return mapFioArray('materials', data, transformMaterial);
+}
+
+/**
+ * Transforms a FIO exchange entry to the reference store shape.
+ * Ticker and exchange code form the store key, so both are validated;
+ * bid/ask/MM fields stay nullable (null on illiquid pairs).
+ */
+export function transformExchangeEntry(fio: FioExchangeEntry): CxEntry {
+  if (
+    typeof fio.MaterialTicker !== 'string' ||
+    typeof fio.ExchangeCode !== 'string'
+  ) {
+    throw new Error('exchange record missing MaterialTicker/ExchangeCode');
+  }
+  return {
+    ticker: fio.MaterialTicker,
+    exchangeCode: fio.ExchangeCode,
+    bid: fio.Bid,
+    ask: fio.Ask,
+    priceAverage: fio.PriceAverage,
+    supply: fio.Supply,
+    demand: fio.Demand,
+    mmBuy: fio.MMBuy,
+    mmSell: fio.MMSell,
+  };
+}
+
+export function transformAllExchange(data: unknown): CxEntry[] {
+  return mapFioArray('exchange', data, transformExchangeEntry);
 }

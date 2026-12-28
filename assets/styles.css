@@ -12,16 +12,23 @@ input[type='number'] {
   -moz-appearance: textfield;
 }
 
-/* Shadow DOM host - fixed fullscreen overlay */
+/* Shadow DOM host - fixed fullscreen overlay. Width is 100vw, not right: 0:
+   Firefox widens the page to fit a text selection handle that sticks out past
+   the right edge. An overlay pinned to both edges widens too, pushing the
+   selected text and its handle further out, over and over (#124). 100vw does
+   not follow that growth. */
 :host {
   position: fixed !important;
-  inset: 0 !important;
+  inset: 0 auto 0 0 !important;
+  width: 100vw !important;
   z-index: 999999 !important;
   display: block !important;
   box-sizing: border-box !important;
   overflow: hidden !important;
   pointer-events: none !important;
-  background-color: #0a0a1a !important; /* opaque dark bg - prevents APEX bleed-through */
+  /* Themed opaque bg - prevents APEX bleed-through. Falls back to the legacy
+     navy during the brief window before the theme is applied. */
+  background-color: var(--apxm-bg, #0a0a1a) !important;
 }
 
 /* Collapse the host when showing APEX — FloatingReturn escapes via fixed positioning */
@@ -31,8 +38,26 @@ input[type='number'] {
   overflow: visible !important;
 }
 
+/* Manual-confirm window for driven APEX actions: drop ONLY the background so
+   the user can see and tap APEX's confirmation dialog underneath. Height must
+   NOT collapse here — APEX's layout listeners treat host-height changes as a
+   navigation event and move the buffer stack mid-drive (CLAUDE.md gotcha).
+   The base :host pointer-events:none already passes taps through; the
+   ConfirmBar opts back in with pointer-events-auto. */
+:host(.act-confirm) {
+  background-color: transparent !important;
+}
+
 /* WXT container inside shadow root must fill the host */
 :host > * {
   width: 100% !important;
   height: 100% !important;
+}
+
+/* Centres capitals and digits by their ink, not by the font's line box, which
+   sits high or low depending on the phone's font. Ignored where unsupported. */
+@layer utilities {
+  .text-trim {
+    text-box: trim-both cap alphabetic;
+  }
 }

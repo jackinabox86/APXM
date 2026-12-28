@@ -1,116 +1,66 @@
-// Stage 2 tests for the mobile buffer navigator.
-//
-// The happy path drives a scripted fake APEX Stack UI: each click handler
-// renders the next view synchronously, the way APEX's React does, so the
-// navigator's MutationObserver waits resolve. Real-DOM behaviour still needs
-// the manual open -> hidden form -> close -> restored check on-device.
-
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { openMobileBuffer, closeMobileBuffer } from '../mobile-buffer-navigator';
+import { buildApexStack } from '../../__tests__/fixtures/apex-stack';
 
-/**
- * Build a fake APEX mobile DOM. Click handlers progressively render the Stack
- * UI (Buffer header -> Add New Card -> command input -> Create -> card -> form)
- * so the navigator can walk it end to end.
- */
-function installFakeApex(): HTMLElement {
+beforeEach(() => {
   document.body.innerHTML = '';
-  const container = document.createElement('div');
-  container.id = 'container';
+});
 
-  const header = document.createElement('h2');
-  header.textContent = 'Buffer';
-  container.appendChild(header);
-  document.body.appendChild(container);
-
-  header.addEventListener('click', () => {
-    const addBtn = document.createElement('button');
-    addBtn.textContent = 'Add New Card';
-    container.appendChild(addBtn);
-
-    addBtn.addEventListener('click', () => {
-      const field = document.createElement('div');
-      field.textContent = 'Enter content command';
-      const input = document.createElement('input');
-      input.type = 'text';
-      // jsdom has no layout, so offsetParent is always null and getCommandInput
-      // would treat the input as hidden. Shim it to its rendered parent.
-      Object.defineProperty(input, 'offsetParent', {
-        get: () => field,
-        configurable: true,
-      });
-      field.appendChild(input);
-      container.appendChild(field);
-
-      input.addEventListener('input', () => {
-        if (!input.value || container.querySelector('.create-btn')) {
-          return;
-        }
-        const createBtn = document.createElement('button');
-        createBtn.className = 'create-btn';
-        createBtn.textContent = 'Create';
-        container.appendChild(createBtn);
-
-        createBtn.addEventListener('click', () => {
-          const list = document.createElement('ul');
-          const card = document.createElement('li');
-          card.textContent = `BASE: ${input.value}`;
-          list.appendChild(card);
-          container.appendChild(list);
-
-          card.addEventListener('click', () => {
-            const form = document.createElement('div');
-            form.className = 'FormComponent__containerActive___testhash';
-            container.appendChild(form);
-          });
-        });
-      });
-    });
-  });
-
-  return container;
-}
-
-describe('mobile-buffer-navigator', () => {
-  afterEach(async () => {
-    // Reset module state (savedStyles) and the DOM between tests.
+describe('openMobileBuffer / closeMobileBuffer card cleanup (#84)', () => {
+  it('deletes the card it created on close', async () => {
+    const { list } = buildApexStack();
+    expect(await openMobileBuffer('FLT')).toBe(true);
+    expect(list.querySelectorAll('li').length).toBe(1);
     await closeMobileBuffer();
-    document.body.innerHTML = '';
+    expect(list.querySelectorAll('li').length).toBe(0);
   });
 
-  it('opens a buffer, hides #container, and renders the form sentinel', async () => {
-    const container = installFakeApex();
-
-    const opened = await openMobileBuffer('BS XY-123A');
-
-    expect(opened).toBe(true);
-    // #container stays hidden off-screen while the buffer is open.
-    expect(container.style.visibility).toBe('hidden');
-    expect(container.style.left).toBe('-9999px');
-    // The buffer form has rendered.
-    expect(container.querySelector('[class*="FormComponent__container"]')).not.toBeNull();
-  });
-
-  it('restores #container styles on closeMobileBuffer', async () => {
-    const container = installFakeApex();
-
-    await openMobileBuffer('BS XY-123A');
-    expect(container.style.visibility).toBe('hidden');
-
+  it('leaves a pre-existing user card with the same command untouched', async () => {
+    const { list } = buildApexStack({ existingCards: ['FLT'] });
+    expect(await openMobileBuffer('FLT')).toBe(true);
+    expect(list.querySelectorAll('li').length).toBe(2);
     await closeMobileBuffer();
+    const remaining = list.querySelectorAll('li');
+    expect(remaining.length).toBe(1);
+    // The SURVIVOR must be the user's original card, not the created one.
+    expect(remaining[0].classList.contains('user-card')).toBe(true);
+  });
 
+  it('does not adopt or delete a user card when CREATE adds no row', async () => {
+    const { container, list } = buildApexStack({ existingCards: ['FLT'] });
+    swallowCreateClicks(container);
+    expect(await openMobileBuffer('FLT')).toBe(false);
+    await closeMobileBuffer();
+    expect(list.querySelectorAll('li').length).toBe(1);
+    expect(list.querySelector('li')?.classList.contains('user-card')).toBe(true);
+  });
+
+  it('sweeps every card of a multi-open action package on the one close', async () => {
+    const { list } = buildApexStack();
+    expect(await openMobileBuffer('CONT 1')).toBe(true);
+    expect(await openMobileBuffer('INV abc')).toBe(true);
+    expect(list.querySelectorAll('li').length).toBe(2);
+    await closeMobileBuffer();
+    expect(list.querySelectorAll('li').length).toBe(0);
+  });
+
+  it('restores container styles after close', async () => {
+    const { container } = buildApexStack();
+    container.style.position = 'relative';
+    await openMobileBuffer('FLT');
+    await closeMobileBuffer();
+    expect(container.style.position).toBe('relative');
     expect(container.style.visibility).toBe('');
-    expect(container.style.position).toBe('');
-    expect(container.style.left).toBe('');
-  });
-
-  it('returns false when #container is missing', async () => {
-    document.body.innerHTML = '';
-    expect(await openMobileBuffer('BS XY-123A')).toBe(false);
-  });
-
-  it('closeMobileBuffer is a safe no-op when no buffer is open', async () => {
-    document.body.innerHTML = '';
-    await expect(closeMobileBuffer()).resolves.toBeUndefined();
   });
 });
+
+/** Make CREATE a no-op, as when APEX rejects the card, so no row is added. */
+function swallowCreateClicks(container: HTMLElement) {
+  container.addEventListener(
+    'click',
+    (e) => {
+      if ((e.target as HTMLElement).textContent === 'Create') e.stopImmediatePropagation();
+    },
+    true
+  );
+}

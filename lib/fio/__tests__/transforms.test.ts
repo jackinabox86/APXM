@@ -8,12 +8,17 @@ import {
   transformAllStorage,
   transformSite,
   transformAllSites,
+  transformAllMaterials,
+  transformAllExchange,
 } from '../transforms';
+import { isRepairableBuilding } from '../../../core/repair';
 import type {
   FioWorkforce,
   FioProductionLine,
   FioStorage,
   FioSite,
+  FioMaterial,
+  FioExchangeEntry,
 } from '../types';
 
 describe('FIO Transforms', () => {
@@ -275,11 +280,17 @@ describe('FIO Transforms', () => {
     });
 
     it('maps storage types correctly', () => {
+      // All 8 FIO storage types known to mapStorageType — each passes
+      // through unchanged rather than falling back to STORE.
       const types = [
         'STORE',
         'SHIP_STORE',
+        'STL_FUEL_STORE',
+        'FTL_FUEL_STORE',
         'WAREHOUSE_STORE',
         'CONSTRUCTION_STORE',
+        'UPKEEP_STORE',
+        'VORTEX_FUEL_STORE',
       ] as const;
 
       for (const type of types) {
@@ -353,6 +364,20 @@ describe('FIO Transforms', () => {
       expect(platform.module.reactorTicker).toBe('FRM');
     });
 
+    it('core and habitation buildings are not repairable, production still is', () => {
+      const building = (ticker: string, id: string) => ({
+        ...fioSite.Buildings[0],
+        SiteBuildingId: id,
+        BuildingTicker: ticker,
+      });
+      const site = transformSite({
+        ...fioSite,
+        Buildings: [building('CM', 'cm'), building('HB1', 'hb1'), building('FRM', 'frm')],
+      });
+      const repairable = site.platforms.filter(isRepairableBuilding).map((p) => p.id);
+      expect(repairable).toEqual(['frm']);
+    });
+
     it('transforms building repair materials', () => {
       const result = transformSite(fioSite);
       const platform = result.platforms[0];
@@ -388,6 +413,191 @@ describe('FIO Transforms', () => {
     it('sets empty buildOptions (FIO limitation)', () => {
       const result = transformSite(fioSite);
       expect(result.buildOptions.options).toHaveLength(0);
+    });
+  });
+});
+
+describe('FIO boundary validation', () => {
+  // FIO is an external API; transformAll* must degrade gracefully on hostile
+  // shapes rather than throwing out of the populate coordinator.
+  const validWorkforce = {
+    PlanetId: 'p1',
+    PlanetNaturalId: 'XY-123a',
+    PlanetName: 'Test',
+    SiteId: 'site-1',
+    Workforces: [],
+    LastWorkforceUpdateTime: '2024-01-01T00:00:00Z',
+  };
+
+  it('returns an empty array when the response is not an array', () => {
+    expect(transformAllWorkforce(null)).toEqual([]);
+    expect(transformAllStorage(undefined)).toEqual([]);
+    expect(transformAllProduction({ not: 'an array' })).toEqual([]);
+    expect(transformAllSites('nope')).toEqual([]);
+  });
+
+  it('skips a malformed record but keeps the valid ones', () => {
+    // The second item has no Workforces array, so its transform throws and
+    // must be skipped without dropping the valid first record.
+    const malformed = { SiteId: 'broken', PlanetId: 'p2' };
+    const result = transformAllWorkforce([validWorkforce, malformed]);
+    expect(result).toHaveLength(1);
+    expect(result[0].siteId).toBe('site-1');
+  });
+
+  it('transformAllStorage skips a record missing StorageItems but keeps the valid one', () => {
+    const validStorage = {
+      StorageId: 'store-1',
+      AddressableId: 'site-1',
+      Name: 'Base Storage',
+      WeightLoad: 0,
+      WeightCapacity: 1000,
+      VolumeLoad: 0,
+      VolumeCapacity: 500,
+      StorageItems: [],
+      FixedStore: false,
+      Type: 'STORE',
+    };
+    // No StorageItems array → .map throws → record skipped, not fatal.
+    const malformed = { StorageId: 'broken' };
+    const result = transformAllStorage([validStorage, malformed]);
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('store-1');
+  });
+
+  it('transformAllProduction skips a record missing Orders but keeps the valid one', () => {
+    const validLine = {
+      ProductionLineId: 'line-1',
+      SiteId: 'site-1',
+      PlanetId: 'p1',
+      PlanetNaturalId: 'XY-123a',
+      PlanetName: 'Test',
+      Type: 'Farm',
+      Capacity: 1,
+      Efficiency: 1,
+      Condition: 1,
+      Orders: [],
+    };
+    // No Orders array → .map throws → record skipped, not fatal.
+    const malformed = { ProductionLineId: 'broken' };
+    const result = transformAllProduction([validLine, malformed]);
+    expect(result).toHaveLength(1);
+    expect(result[0].id).toBe('line-1');
+  });
+
+  it('transformAllSites skips a record missing Buildings but keeps the valid one', () => {
+    const validSite = {
+      SiteId: 'site-1',
+      PlanetId: 'p1',
+      PlanetIdentifier: 'XY-123a',
+      PlanetName: 'Test',
+      PlanetFoundedEpochMs: 1704067200000,
+      InvestedPermits: 1,
+      MaximumPermits: 3,
+      Buildings: [],
+    };
+    // No Buildings array → .map throws → record skipped, not fatal.
+    const malformed = { SiteId: 'broken' };
+    const result = transformAllSites([validSite, malformed]);
+    expect(result).toHaveLength(1);
+    expect(result[0].siteId).toBe('site-1');
+  });
+});
+
+describe('FIO reference data transforms', () => {
+  const validMaterial: FioMaterial = {
+    MaterialId: 'mat-rat',
+    CategoryName: 'consumables (basic)',
+    CategoryId: 'cat-1',
+    Name: 'Rations',
+    Ticker: 'RAT',
+    Weight: 0.21,
+    Volume: 0.1,
+  };
+
+  const validExchangeEntry: FioExchangeEntry = {
+    MaterialTicker: 'RAT',
+    ExchangeCode: 'AI1',
+    MMBuy: null,
+    MMSell: null,
+    PriceAverage: 105.5,
+    AskCount: 12,
+    Ask: 110,
+    Supply: 5000,
+    BidCount: 8,
+    Bid: 101,
+    Demand: 3200,
+  };
+
+  describe('transformAllMaterials', () => {
+    it('maps a valid material record', () => {
+      const result = transformAllMaterials([validMaterial]);
+      expect(result).toEqual([
+        {
+          ticker: 'RAT',
+          name: 'Rations',
+          category: 'consumables (basic)',
+          weight: 0.21,
+          volume: 0.1,
+        },
+      ]);
+    });
+
+    it('returns an empty array when the response is not an array', () => {
+      expect(transformAllMaterials(null)).toEqual([]);
+      expect(transformAllMaterials({ not: 'an array' })).toEqual([]);
+    });
+
+    it('skips a record missing its identity fields but keeps valid siblings', () => {
+      // Flat records can't throw on field access, so the transform must
+      // validate Ticker/Name itself for the skip path to work at all.
+      const missingTicker = { ...validMaterial, Ticker: undefined };
+      const missingName = { ...validMaterial, Name: 42 };
+      const result = transformAllMaterials([missingTicker, validMaterial, missingName]);
+      expect(result).toHaveLength(1);
+      expect(result[0].ticker).toBe('RAT');
+    });
+  });
+
+  describe('transformAllMaterials weight/volume', () => {
+    it('skips records with missing, non-finite or zero weight/volume', () => {
+      const bad = [
+        { ...validMaterial, Volume: undefined },
+        { ...validMaterial, Weight: NaN },
+        { ...validMaterial, Volume: 0 },
+      ];
+      expect(transformAllMaterials([...bad, validMaterial])).toHaveLength(1);
+    });
+  });
+
+  describe('transformAllExchange', () => {
+    it('maps a valid exchange entry, preserving nullable market fields', () => {
+      const result = transformAllExchange([validExchangeEntry]);
+      expect(result).toEqual([
+        {
+          ticker: 'RAT',
+          exchangeCode: 'AI1',
+          bid: 101,
+          ask: 110,
+          priceAverage: 105.5,
+          supply: 5000,
+          demand: 3200,
+          mmBuy: null,
+          mmSell: null,
+        },
+      ]);
+    });
+
+    it('returns an empty array when the response is not an array', () => {
+      expect(transformAllExchange(undefined)).toEqual([]);
+      expect(transformAllExchange('nope')).toEqual([]);
+    });
+
+    it('skips a record missing ticker or exchange code but keeps valid siblings', () => {
+      const missingCode = { ...validExchangeEntry, ExchangeCode: null };
+      const result = transformAllExchange([validExchangeEntry, missingCode]);
+      expect(result).toHaveLength(1);
+      expect(result[0].exchangeCode).toBe('AI1');
     });
   });
 });

@@ -1,6 +1,7 @@
 import type { ProcessedMessage } from '@prun/link';
 import type { PrunApi } from '../types/prun-api';
 import { warn } from '../lib/debug/logger';
+import { getEntityDisplayName } from '../lib/address';
 import { useConnectionStore } from './connection';
 import {
   useSitesStore,
@@ -12,17 +13,17 @@ import {
   useContractsStore,
   useBalancesStore,
   useAlertsStore,
+  useProductionLoadedStore,
   clearAllEntityStores,
   type WorkforceEntity,
 } from './entities';
-import { useProductionLoadedStore } from './entities/production';
-import { useSiteSourceStore } from './site-data-sources';
-import { useScreensStore, type ScreenInfo } from './screens';
+import { markBurnPart, useSiteSourceStore } from './site-data-sources';
 import { useCompanyStore } from './company';
+import { useUserStore } from './user';
 import { useWarehouseStore, type WarehouseLocation } from './warehouses';
-import { useMaterialsStore } from './entities/materials';
-import { useCxobStore } from './cxob';
 import { useExchangeStore } from './exchanges';
+import { useCxobStore } from './cxob';
+import { useMaterialsStore, type MaterialInfo } from './reference';
 
 type MessageHandler = (msg: ProcessedMessage) => void;
 const typeHandlers = new Map<string, MessageHandler>();
@@ -46,6 +47,11 @@ export function processMessage(msg: ProcessedMessage): void {
   const handler = typeHandlers.get(msg.messageType);
   if (handler) {
     handler(msg);
+  } else {
+    // No registered handler — record the type so the diagnostic overlay can
+    // surface it. A silently-dropped message type is an invisible blind spot:
+    // new game features won't display until we notice and add a handler.
+    useConnectionStore.getState().addUnknownMessageType(msg.messageType);
   }
 }
 
@@ -74,7 +80,7 @@ export function initMessageHandlers(): void {
     };
 
     const inner = payload?.message;
-    if (inner?.messageType) {
+    if (inner?.messageType && inner.messageType !== 'ACTION_COMPLETED') {
       // Create a synthetic ProcessedMessage matching the wire format the
       // type handlers expect: { messageType, payload: { messageType, payload: data } }
       const syntheticMsg: ProcessedMessage = {
@@ -99,8 +105,18 @@ export function initMessageHandlers(): void {
     const { reconnectCount } = useConnectionStore.getState();
     if (reconnectCount > 0) {
       clearAllEntityStores();
-      useSiteSourceStore.getState().clear();
+      // Not entity stores, so clearAllEntityStores doesn't cover them.
+      // COMPANY_DATA and USER_DATA re-arrive with the login dump; production
+      // loaded markers re-accumulate as per-site data arrives.
+      useCompanyStore.getState().clear();
+      useUserStore.getState().clear();
+      useProductionLoadedStore.getState().clear();
+      // ACT-engine stores: warehouses re-arrive with the login dump;
+      // exchange mappings and order books re-learn from CX buffers.
+      // Order books especially must not survive a gap in observation.
+      useWarehouseStore.getState().clear();
       useExchangeStore.getState().clear();
+      useCxobStore.getState().clear();
     }
     useConnectionStore.getState().incrementReconnectCount();
     useConnectionStore.getState().setConnected(true);
@@ -115,10 +131,26 @@ export function initMessageHandlers(): void {
     if (Array.isArray(payload?.sites)) {
       useSitesStore.getState().setAll(payload.sites);
       useSitesStore.getState().setFetched('websocket');
-      // Mark all sites as websocket-sourced (login dump only — BS buffer
-      // doesn't trigger SITE_SITES, so this won't fire during buffer refresh)
-      const siteIds = payload.sites.map((s) => s.siteId);
-      useSiteSourceStore.getState().markAllSites(siteIds, 'websocket');
+
+      // Prune orphaned per-site workforce and burn data ages. Both are only
+      // ever written per site (never removed), so a demolished base's entry
+      // would otherwise persist in the cache forever. SITE_SITES is the
+      // authoritative full site list — setAll() above already replaces the
+      // whole sites store on it — so anything not in it no longer
+      // exists. Production lines don't need this: PRODUCTION_PRODUCTION_LINES
+      // replaces that store wholesale with setAll(), so its orphans don't
+      // outlive the next full production message.
+      const siteIdSet = new Set(payload.sites.map((s) => s.siteId));
+      for (const w of useWorkforceStore.getState().getAll()) {
+        if (!siteIdSet.has(w.siteId)) {
+          useWorkforceStore.getState().removeOne(w.siteId);
+        }
+      }
+      for (const { siteId } of useSiteSourceStore.getState().getAll()) {
+        if (!siteIdSet.has(siteId)) {
+          useSiteSourceStore.getState().removeOne(siteId);
+        }
+      }
     } else {
       warn('SITE_SITES: unexpected payload structure', payload);
     }
@@ -135,23 +167,62 @@ export function initMessageHandlers(): void {
     }
   });
 
-  // Platform updates (construction, demolition)
+  // Platform messages: BUILT and UPDATED payloads ARE the Platform (it carries
+  // siteId); REMOVED is { siteId, platformId }.
+  const isPlatformPayload = (p: unknown): p is PrunApi.Platform => {
+    const platform = p as PrunApi.Platform | undefined;
+    return typeof platform?.siteId === 'string' && platform.siteId !== ''
+      && typeof platform.id === 'string' && platform.id !== '';
+  };
+
   typeHandlers.set('SITE_PLATFORM_BUILT', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as {
-      siteId?: string;
-      platform?: PrunApi.Platform;
-    };
-    const { siteId, platform } = payload;
-    if (siteId && platform) {
-      const site = useSitesStore.getState().getById(siteId);
+    const platform = extractPayload(msg);
+    if (!isPlatformPayload(platform)) {
+      warn('SITE_PLATFORM_BUILT: unexpected payload structure', platform);
+      useConnectionStore.getState().incrementDiscarded();
+      return;
+    }
+    const site = useSitesStore.getState().getById(platform.siteId);
+    if (site) {
+      // Upsert by id — redelivery of the same message (or a follow-up
+      // update to a platform already known) must not append a duplicate.
+      const existingIndex = site.platforms.findIndex((p) => p.id === platform.id);
+      const platforms = existingIndex === -1
+        ? [...site.platforms, platform]
+        : site.platforms.map((p, i) => (i === existingIndex ? platform : p));
+      useSitesStore.getState().setOne({ ...site, platforms });
+    }
+  });
+
+  typeHandlers.set('SITE_PLATFORM_UPDATED', (msg: ProcessedMessage) => {
+    const update = extractPayload(msg);
+    if (!isPlatformPayload(update)) {
+      warn('SITE_PLATFORM_UPDATED: unexpected payload structure', update);
+      useConnectionStore.getState().incrementDiscarded();
+      return;
+    }
+    const site = useSitesStore.getState().getById(update.siteId);
+    if (site) {
+      useSitesStore.getState().setOne({
+        ...site,
+        platforms: site.platforms.map((p) => (p.id === update.id ? { ...p, ...update } : p)),
+      });
+    }
+  });
+
+  typeHandlers.set('SITE_PLATFORM_REMOVED', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as { siteId?: string; platformId?: string };
+    if (typeof payload?.siteId === 'string' && payload.siteId !== ''
+      && typeof payload.platformId === 'string' && payload.platformId !== '') {
+      const site = useSitesStore.getState().getById(payload.siteId);
       if (site) {
         useSitesStore.getState().setOne({
           ...site,
-          platforms: [...site.platforms, platform],
+          platforms: site.platforms.filter((p) => p.id !== payload.platformId),
         });
       }
     } else {
-      warn('SITE_PLATFORM_BUILT: unexpected payload structure', payload);
+      warn('SITE_PLATFORM_REMOVED: unexpected payload structure', payload);
       useConnectionStore.getState().incrementDiscarded();
     }
   });
@@ -163,12 +234,6 @@ export function initMessageHandlers(): void {
   typeHandlers.set('STORAGE_STORAGES', (msg: ProcessedMessage) => {
     const payload = extractPayload(msg) as { stores?: PrunApi.Store[] };
     if (Array.isArray(payload?.stores)) {
-      // Log type distribution — tells us whether WAREHOUSE_STORE entries arrive here.
-      const typeCounts = payload.stores.reduce((acc: Record<string, number>, s) => {
-        acc[s.type] = (acc[s.type] ?? 0) + 1;
-        return acc;
-      }, {} as Record<string, number>);
-      console.log('[APXM] STORAGE_STORAGES:', payload.stores.length, 'stores, types:', JSON.stringify(typeCounts));
       useStorageStore.getState().setAll(payload.stores);
       useStorageStore.getState().setFetched('websocket');
     } else {
@@ -209,6 +274,7 @@ export function initMessageHandlers(): void {
     if (data?.siteId) {
       useWorkforceStore.getState().setOne(data);
       useWorkforceStore.getState().setFetched('websocket');
+      markBurnPart('workforce', [data.siteId], 'websocket');
     } else {
       warn('WORKFORCE_WORKFORCES: unexpected payload structure', data);
     }
@@ -218,6 +284,7 @@ export function initMessageHandlers(): void {
     const data = extractPayload(msg) as WorkforceEntity;
     if (data?.siteId) {
       useWorkforceStore.getState().setOne(data);
+      markBurnPart('workforce', [data.siteId], 'websocket');
     } else {
       warn('WORKFORCE_WORKFORCES_UPDATED: unexpected payload structure', data);
       useConnectionStore.getState().incrementDiscarded();
@@ -233,21 +300,28 @@ export function initMessageHandlers(): void {
     if (Array.isArray(payload?.productionLines)) {
       useProductionStore.getState().setAll(payload.productionLines);
       useProductionStore.getState().setFetched('websocket');
-      useProductionLoadedStore.getState().markSitesLoaded(
-        payload.productionLines.map((l) => l.siteId).filter(Boolean)
-      );
+      const siteIds = new Set(payload.productionLines.map((l) => l.siteId).filter(Boolean));
+      useProductionLoadedStore.getState().markSitesLoaded(siteIds);
+      markBurnPart('production', siteIds, 'websocket');
     } else {
       warn('PRODUCTION_PRODUCTION_LINES: unexpected payload structure', payload);
     }
   });
 
   typeHandlers.set('PRODUCTION_SITE_PRODUCTION_LINES', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { productionLines?: PrunApi.ProductionLine[] };
+    const payload = extractPayload(msg) as {
+      siteId?: string;
+      productionLines?: PrunApi.ProductionLine[];
+    };
     if (Array.isArray(payload?.productionLines)) {
       // This is a per-site message — replace ALL lines for this site.
       // setMany only merges, so stale lines from FIO would linger.
-      // Extract siteId from incoming lines, remove old lines for that site, then add new.
+      // The top-level siteId covers a site whose list is now empty (every line
+      // demolished); the lines' siteIds cover payloads that omit it.
       const siteIds = new Set(payload.productionLines.map((l) => l.siteId).filter(Boolean));
+      if (typeof payload.siteId === 'string' && payload.siteId !== '') {
+        siteIds.add(payload.siteId);
+      }
       if (siteIds.size > 0) {
         const store = useProductionStore.getState();
         const staleIds = store.getAll()
@@ -256,10 +330,11 @@ export function initMessageHandlers(): void {
         for (const id of staleIds) {
           useProductionStore.getState().removeOne(id);
         }
-        useProductionLoadedStore.getState().markSitesLoaded([...siteIds]);
       }
       useProductionStore.getState().setMany(payload.productionLines);
       useProductionStore.getState().setFetched('websocket');
+      useProductionLoadedStore.getState().markSitesLoaded(siteIds);
+      markBurnPart('production', siteIds, 'websocket');
     } else {
       warn('PRODUCTION_SITE_PRODUCTION_LINES: unexpected payload structure', payload);
     }
@@ -292,9 +367,15 @@ export function initMessageHandlers(): void {
     if (order?.id && order?.productionLineId) {
       const line = useProductionStore.getState().getById(order.productionLineId);
       if (line) {
+        // Upsert by id — redelivery of the same message (or a follow-up
+        // update to an order already known) must not append a duplicate.
+        const existingIndex = line.orders.findIndex((o) => o.id === order.id);
+        const orders = existingIndex === -1
+          ? [...line.orders, order]
+          : line.orders.map((o, i) => (i === existingIndex ? order : o));
         useProductionStore.getState().setOne({
           ...line,
-          orders: [...line.orders, order],
+          orders,
         });
       }
     } else {
@@ -376,42 +457,24 @@ export function initMessageHandlers(): void {
     }
   });
 
-  typeHandlers.set('SHIP_FLIGHT_STARTED', (msg: ProcessedMessage) => {
+  // Wire names: SHIP_FLIGHT_FLIGHT / SHIP_FLIGHT_FLIGHT_ENDED, both carrying the
+  // full Flight. SHIP_FLIGHT_ENDED is an ALERT type, never a store message.
+  typeHandlers.set('SHIP_FLIGHT_FLIGHT', (msg: ProcessedMessage) => {
     const flight = extractPayload(msg) as PrunApi.Flight;
-    if (flight?.id) {
+    if (typeof flight?.id === 'string' && flight.id !== '') {
       useFlightsStore.getState().setOne(flight);
     } else {
-      warn('SHIP_FLIGHT_STARTED: unexpected payload structure', flight);
+      warn('SHIP_FLIGHT_FLIGHT: unexpected payload structure', flight);
       useConnectionStore.getState().incrementDiscarded();
     }
   });
 
-  typeHandlers.set('SHIP_FLIGHT_ENDED', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { flightId?: string };
-    if (payload?.flightId) {
-      useFlightsStore.getState().removeOne(payload.flightId);
+  typeHandlers.set('SHIP_FLIGHT_FLIGHT_ENDED', (msg: ProcessedMessage) => {
+    const flight = extractPayload(msg) as PrunApi.Flight;
+    if (typeof flight?.id === 'string' && flight.id !== '') {
+      useFlightsStore.getState().removeOne(flight.id);
     } else {
-      warn('SHIP_FLIGHT_ENDED: unexpected payload structure', payload);
-      useConnectionStore.getState().incrementDiscarded();
-    }
-  });
-
-  typeHandlers.set('SHIP_FLIGHT_SEGMENT', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as {
-      flightId?: string;
-      currentSegmentIndex?: number;
-    };
-    const { flightId, currentSegmentIndex } = payload;
-    if (flightId && currentSegmentIndex !== undefined) {
-      const flight = useFlightsStore.getState().getById(flightId);
-      if (flight) {
-        useFlightsStore.getState().setOne({
-          ...flight,
-          currentSegmentIndex,
-        });
-      }
-    } else {
-      warn('SHIP_FLIGHT_SEGMENT: unexpected payload structure', payload);
+      warn('SHIP_FLIGHT_FLIGHT_ENDED: unexpected payload structure', flight);
       useConnectionStore.getState().incrementDiscarded();
     }
   });
@@ -436,6 +499,49 @@ export function initMessageHandlers(): void {
       useContractsStore.getState().setOne(contract);
     } else {
       warn('CONTRACTS_CONTRACT: unexpected payload structure', contract);
+      useConnectionStore.getState().incrementDiscarded();
+    }
+  });
+
+  // ============================================================================
+  // Alerts (the NOTS buffer's data) — bulk snapshot on login, then singleton
+  // deltas as things happen, plus explicit deletion notices.
+  // ============================================================================
+
+  typeHandlers.set('ALERTS_ALERTS', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as { alerts?: PrunApi.Alert[] };
+    if (Array.isArray(payload?.alerts)) {
+      // Upsert, never replace: the login snapshot lands in a store that
+      // CLIENT_CONNECTION_OPENED has already cleared (so upsert == replace
+      // there anyway), removals arrive via ALERTS_ALERTS_DELETED, and this
+      // same messageType also arrives as a PARTIAL list wrapped inside
+      // ACTION_COMPLETED after a mark-as-read (only the changed alerts are
+      // included). setAll would wipe the rest of the alert list in that case.
+      useAlertsStore.getState().setMany(payload.alerts);
+      useAlertsStore.getState().setFetched('websocket');
+    } else {
+      warn('ALERTS_ALERTS: unexpected payload structure', payload);
+    }
+  });
+
+  typeHandlers.set('ALERTS_ALERT', (msg: ProcessedMessage) => {
+    const alert = extractPayload(msg) as PrunApi.Alert;
+    if (alert?.id) {
+      useAlertsStore.getState().setOne(alert);
+    } else {
+      warn('ALERTS_ALERT: unexpected payload structure', alert);
+      useConnectionStore.getState().incrementDiscarded();
+    }
+  });
+
+  typeHandlers.set('ALERTS_ALERTS_DELETED', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as { alertIds?: string[] };
+    if (Array.isArray(payload?.alertIds)) {
+      for (const id of payload.alertIds) {
+        useAlertsStore.getState().removeOne(id);
+      }
+    } else {
+      warn('ALERTS_ALERTS_DELETED: unexpected payload structure', payload);
       useConnectionStore.getState().incrementDiscarded();
     }
   });
@@ -475,6 +581,9 @@ export function initMessageHandlers(): void {
   // Company
   // ============================================================================
 
+  // Company identity sent on login. name is the only field the UI cannot
+  // degrade without; code/countryId fall back to '' (no code suffix shown,
+  // alphabetical currency ordering).
   typeHandlers.set('COMPANY_DATA', (msg: ProcessedMessage) => {
     const payload = extractPayload(msg) as {
       name?: string;
@@ -484,67 +593,104 @@ export function initMessageHandlers(): void {
     if (typeof payload?.name === 'string') {
       useCompanyStore.getState().setCompany({
         name: payload.name,
-        code: payload.code ?? '',
-        countryId: payload.countryId ?? '',
+        code: typeof payload.code === 'string' ? payload.code : '',
+        countryId: typeof payload.countryId === 'string' ? payload.countryId : '',
       });
     } else {
       warn('COMPANY_DATA: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
     }
   });
 
   // ============================================================================
-  // Warehouses
+  // User (contexts sent on login — drives own/other/unreachable alert scoping)
   // ============================================================================
 
+  // USER_DATA carries the user's reachable contexts (their COMPANY plus any
+  // corporations). Only id/type are consumed; entries missing either are
+  // dropped rather than failing the whole message, since one malformed
+  // context shouldn't cost us the rest of the (usually short) list.
+  typeHandlers.set('USER_DATA', (msg: ProcessedMessage) => {
+    const payload = extractPayload(msg) as { contexts?: unknown };
+    if (Array.isArray(payload?.contexts)) {
+      const contexts = (payload.contexts as unknown[]).filter(
+        (c): c is PrunApi.UserContext =>
+          typeof (c as Record<string, unknown>)?.id === 'string' &&
+          typeof (c as Record<string, unknown>)?.type === 'string'
+      );
+      useUserStore.getState().setUser(contexts);
+    } else {
+      warn('USER_DATA: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
+    }
+  });
+
+  // ============================================================================
+  // Warehouses (CX storage locations — ACT engine foundation)
+  // ============================================================================
+  // Extraction logic adapted from jackinabox86's APXM fork: the game folds
+  // warehouse and store data together inconsistently, so both parsers below
+  // tolerate the three observed shapes.
+
+  // Parse one warehouse wire entry into a WarehouseLocation, or null if the
+  // required identity/address fields are missing.
   function extractWarehouse(wh: Record<string, unknown>): WarehouseLocation | null {
-    const warehouseId = wh.warehouseId as string | undefined;
+    const warehouseId = wh.warehouseId;
     if (typeof warehouseId !== 'string') return null;
 
-    // storeId may live at the top level ("storeId"/"storageId"), or be embedded
-    // inside a "store"/"storage" sub-object, or be absent entirely when the game
-    // sends the inventory data separately in STORAGE_STORAGES.  Use "" as a
-    // sentinel — _compat's storeIdFromWarehouseId will derive the real id via
-    // addressableId cross-reference and won't return the empty string to callers.
-    const embeddedStoreObj = (wh.store ?? wh.storage) as Record<string, unknown> | undefined;
-    // wh.id is a fallback for when the WAREHOUSE_STORAGES entry is itself a Store
-    // object (the game may fold both warehouse and store data into one wire object).
-    // Only use it if it differs from warehouseId — same UUID means it's the warehouse id.
+    // storeId may live at the top level ("storeId"/"storageId"), be embedded
+    // in a "store"/"storage" sub-object, or be absent entirely (inventory
+    // sent separately via STORAGE_STORAGES). '' is the documented sentinel —
+    // consumers cross-reference via Store.addressableId instead.
+    const embeddedStoreObj = (wh.store ?? wh.storage) as
+      | Record<string, unknown>
+      | undefined;
+    // wh.id is a fallback for when the entry is itself a Store object; the
+    // same UUID as warehouseId means it's the warehouse id, not a store id.
     const whId = typeof wh.id === 'string' && wh.id !== warehouseId ? wh.id : undefined;
-    const storeId = (
-      (wh.storeId ?? wh.storageId ?? embeddedStoreObj?.id ?? whId ?? '') as string
-    );
+    const storeId = (wh.storeId ??
+      wh.storageId ??
+      embeddedStoreObj?.id ??
+      whId ??
+      '') as string;
 
-    const address = wh.address as { lines?: Array<{ type?: string; entity?: { naturalId?: string } }> } | undefined;
-    const systemLine = address?.lines?.find((l) => l.type === 'SYSTEM');
-    const systemNaturalId = systemLine?.entity?.naturalId;
+    const address = wh.address as
+      | { lines?: Array<{ type?: string; entity?: { naturalId?: string } }> }
+      | undefined;
+    const systemNaturalId = address?.lines?.find((l) => l.type === 'SYSTEM')?.entity
+      ?.naturalId;
     if (typeof systemNaturalId !== 'string') return null;
-    const stationLine = address?.lines?.find((l) => l.type === 'STATION');
-    const stationNaturalId = typeof stationLine?.entity?.naturalId === 'string'
-      ? stationLine.entity.naturalId : null;
-    return { warehouseId, storeId, systemNaturalId, stationNaturalId };
+    const stationEntity = address?.lines?.find((l) => l.type === 'STATION')?.entity;
+    const stationNaturalId =
+      typeof stationEntity?.naturalId === 'string' ? stationEntity.naturalId : null;
+    const planetEntity = address?.lines?.find((l) => l.type === 'PLANET')?.entity;
+    const planetNaturalId =
+      typeof planetEntity?.naturalId === 'string' ? planetEntity.naturalId : null;
+
+    const name =
+      stationNaturalId || planetNaturalId
+        ? getEntityDisplayName(wh.address as PrunApi.Address)
+        : systemNaturalId;
+
+    return { warehouseId, name, storeId, systemNaturalId, stationNaturalId, planetNaturalId };
   }
 
-  // Extract an embedded PrunApi.Store object from a warehouse message entry if present.
-  // Some game messages include the full storage object inside the warehouse envelope so
-  // that WAREHOUSE_STORAGES is self-contained (no separate STORAGE_STORAGES needed for
-  // warehouse inventory). We push it into useStorageStore so the rest of the codebase
-  // (storagesStore.getById) can find it.
+  // Extract an embedded PrunApi.Store from a warehouse entry if present, so
+  // warehouse inventory reaches the storage store even when STORAGE_STORAGES
+  // doesn't carry it separately.
   function extractEmbeddedStore(wh: Record<string, unknown>): PrunApi.Store | null {
-    // Case 1: store data in a nested "store"/"storage" sub-object.
+    // Shape 1: store data nested in a "store"/"storage" sub-object.
     const s = (wh.store ?? wh.storage) as Record<string, unknown> | undefined;
-    if (s && typeof s === 'object') {
-      const id = s.id as string | undefined;
-      const type = s.type as string | undefined;
-      if (typeof id === 'string' && typeof type === 'string') {
-        return s as unknown as PrunApi.Store;
-      }
+    if (s && typeof s.id === 'string' && typeof s.type === 'string') {
+      return s as unknown as PrunApi.Store;
     }
-    // Case 2: the WAREHOUSE_STORAGES entry is itself a Store object. The game
-    // may fold both warehouse and store fields into one wire object — identified
-    // by a top-level "items" array (inventory) alongside "warehouseId".
-    const id = wh.id as string | undefined;
-    const type = wh.type as string | undefined;
-    if (typeof id === 'string' && typeof type === 'string' && Array.isArray(wh.items)) {
+    // Shape 2: the entry is itself a Store object — identified by a top-level
+    // "items" array (inventory) alongside "warehouseId".
+    if (
+      typeof wh.id === 'string' &&
+      typeof wh.type === 'string' &&
+      Array.isArray(wh.items)
+    ) {
       return wh as unknown as PrunApi.Store;
     }
     return null;
@@ -552,40 +698,30 @@ export function initMessageHandlers(): void {
 
   typeHandlers.set('WAREHOUSE_STORAGES', (msg: ProcessedMessage) => {
     const payload = extractPayload(msg) as Record<string, unknown> | null;
-    // Game may use "storages" or "warehouses" as the array field name.
+    // The game uses "storages" or "warehouses" as the array field name.
     const raw = payload?.storages ?? payload?.warehouses;
-    const arr = Array.isArray(raw) ? (raw as unknown[]) : null;
-    if (arr) {
-      const locations: WarehouseLocation[] = [];
-      const embeddedStores: PrunApi.Store[] = [];
-      let parseFailures = 0;
-      for (const wh of arr) {
-        if (wh && typeof wh === 'object') {
-          const loc = extractWarehouse(wh as Record<string, unknown>);
-          if (loc) locations.push(loc);
-          else parseFailures++;
-          const embedded = extractEmbeddedStore(wh as Record<string, unknown>);
-          if (embedded) embeddedStores.push(embedded);
-        }
-      }
-      // Always log — warehouse lookup failures are silent otherwise.
-      console.log(
-        `[APXM] WAREHOUSE_STORAGES: ${arr.length} entries → ${locations.length} locations, ` +
-        `${embeddedStores.length} embedded stores` +
-        (parseFailures > 0 ? `, ${parseFailures} parse failures` : ''),
-      );
-      useWarehouseStore.getState().setWarehouses(locations);
-      if (embeddedStores.length > 0) {
-        useStorageStore.getState().setMany(embeddedStores);
-      }
-    } else {
-      // Always visible so we can diagnose missing warehouse data without ?apxm_debug.
-      console.warn('[APXM] WAREHOUSE_STORAGES: unexpected payload structure', payload);
+    if (!Array.isArray(raw)) {
+      warn('WAREHOUSE_STORAGES: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
+      return;
+    }
+    const locations: WarehouseLocation[] = [];
+    const embeddedStores: PrunApi.Store[] = [];
+    for (const wh of raw as unknown[]) {
+      if (!wh || typeof wh !== 'object') continue;
+      const loc = extractWarehouse(wh as Record<string, unknown>);
+      if (loc) locations.push(loc);
+      const embedded = extractEmbeddedStore(wh as Record<string, unknown>);
+      if (embedded) embeddedStores.push(embedded);
+    }
+    useWarehouseStore.getState().setWarehouses(locations);
+    if (embeddedStores.length > 0) {
+      useStorageStore.getState().setMany(embeddedStores);
     }
   });
 
   typeHandlers.set('WAREHOUSE_STORAGE', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as Record<string, unknown>;
+    const payload = extractPayload(msg) as Record<string, unknown> | null;
     if (payload && typeof payload === 'object') {
       const loc = extractWarehouse(payload);
       if (loc) {
@@ -596,156 +732,112 @@ export function initMessageHandlers(): void {
       }
     }
     warn('WAREHOUSE_STORAGE: unexpected payload structure', payload);
+    useConnectionStore.getState().incrementDiscarded();
   });
 
   typeHandlers.set('WAREHOUSE_STORAGE_REMOVED', (msg: ProcessedMessage) => {
     const payload = extractPayload(msg) as { warehouseId?: string };
     if (typeof payload?.warehouseId === 'string') {
       useWarehouseStore.getState().removeWarehouse(payload.warehouseId);
+    } else {
+      warn('WAREHOUSE_STORAGE_REMOVED: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
     }
   });
 
   // ============================================================================
-  // UI / Screens
-  // ============================================================================
-
-  typeHandlers.set('UI_DATA', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { screens?: Array<{ id?: string; name?: string; hidden?: boolean }> };
-    if (Array.isArray(payload?.screens)) {
-      const screens: ScreenInfo[] = [];
-      for (const s of payload.screens) {
-        if (typeof s?.id === 'string' && typeof s?.name === 'string') {
-          screens.push({ id: s.id, name: s.name, hidden: !!s.hidden });
-        }
-      }
-      useScreensStore.getState().setScreens(screens);
-    }
-  });
-
-  typeHandlers.set('UI_SCREENS_ADD', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { id?: string; name?: string; hidden?: boolean };
-    if (typeof payload?.id === 'string' && typeof payload?.name === 'string') {
-      useScreensStore.getState().addScreen({
-        id: payload.id,
-        name: payload.name,
-        hidden: !!payload.hidden,
-      });
-    }
-  });
-
-  typeHandlers.set('UI_SCREENS_RENAME', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { id?: string; name?: string };
-    if (typeof payload?.id === 'string' && typeof payload?.name === 'string') {
-      useScreensStore.getState().renameScreen(payload.id, payload.name);
-    }
-  });
-
-  typeHandlers.set('UI_SCREENS_DELETE', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { id?: string };
-    if (typeof payload?.id === 'string') {
-      useScreensStore.getState().removeScreen(payload.id);
-    }
-  });
-
-  // ============================================================================
-  // World Data — materials and building categories
+  // Materials — the game's own list, so buys and transfers don't depend on FIO
   // ============================================================================
 
   typeHandlers.set('WORLD_MATERIAL_CATEGORIES', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { categories?: unknown[] };
+    const payload = extractPayload(msg) as { categories?: unknown } | null;
     if (!Array.isArray(payload?.categories)) {
       warn('WORLD_MATERIAL_CATEGORIES: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
       return;
     }
-    const categories: PrunApi.MaterialCategory[] = [];
-    for (const cat of payload.categories) {
-      if (!cat || typeof cat !== 'object') continue;
-      const c = cat as Record<string, unknown>;
-      if (typeof c.id !== 'string' || typeof c.name !== 'string' || !Array.isArray(c.materials)) {
-        continue;
-      }
-      const materials: PrunApi.Material[] = [];
-      for (const m of c.materials as unknown[]) {
-        if (!m || typeof m !== 'object') continue;
-        const mat = m as Record<string, unknown>;
+    const materials: MaterialInfo[] = [];
+    for (const category of payload.categories as Partial<PrunApi.MaterialCategory>[]) {
+      if (!Array.isArray(category?.materials)) continue;
+      for (const m of category.materials as Partial<PrunApi.Material>[]) {
         if (
-          typeof mat.ticker === 'string' &&
-          typeof mat.name === 'string' &&
-          typeof mat.id === 'string' &&
-          typeof mat.weight === 'number' &&
-          typeof mat.volume === 'number'
+          typeof m?.ticker === 'string' &&
+          typeof m.name === 'string' &&
+          typeof m.weight === 'number' &&
+          typeof m.volume === 'number'
         ) {
           materials.push({
-            id: mat.id as string,
-            name: mat.name as string,
-            ticker: mat.ticker as string,
-            category: typeof mat.category === 'string' ? mat.category : c.name as string,
-            weight: mat.weight as number,
-            volume: mat.volume as number,
-            resource: typeof mat.resource === 'boolean' ? mat.resource : false,
+            ticker: m.ticker,
+            name: m.name,
+            category: category.name ?? '',
+            weight: m.weight,
+            volume: m.volume,
           });
         }
       }
-      categories.push({ id: c.id as string, name: c.name as string, materials });
     }
-    useMaterialsStore.getState().setFromCategories(categories);
+    if (materials.length === 0) return;
+    useMaterialsStore.getState().setMany(materials);
+    useMaterialsStore.getState().setFetched('websocket');
   });
 
   // ============================================================================
-  // Commodity Exchange — order book data
+  // Commodity Exchange — order books (ACT engine foundation)
   // ============================================================================
+  // Arrives when a CX buffer is open. Also teaches the dynamic exchange
+  // code → station naturalId mapping. Parsing adapted from jackinabox86's fork.
 
   typeHandlers.set('COMEX_BROKER_DATA', (msg: ProcessedMessage) => {
     const payload = extractPayload(msg) as Record<string, unknown> | null;
     if (!payload || typeof payload !== 'object') {
       warn('COMEX_BROKER_DATA: unexpected payload structure', payload);
+      useConnectionStore.getState().incrementDiscarded();
       return;
     }
 
-    // Resolve exchange code from the exchange sub-object or top-level field.
+    // Exchange code from the exchange sub-object or the flat field.
     let exchangeCode: string | undefined;
     if (typeof payload.exchangeCode === 'string') {
       exchangeCode = payload.exchangeCode;
     } else if (payload.exchange && typeof payload.exchange === 'object') {
-      const ex = payload.exchange as Record<string, unknown>;
-      if (typeof ex.code === 'string') exchangeCode = ex.code;
+      const code = (payload.exchange as Record<string, unknown>).code;
+      if (typeof code === 'string') exchangeCode = code;
     }
 
-    // Build the full CX ticker (e.g. "RAT.CI1").
-    // payload.ticker may be the full "RAT.CI1" or just the material part "RAT".
-    // payload.material.ticker is always just the material part "FE".
+    // Full CX ticker ("RAT.CI1"): payload.ticker may already be full, or be
+    // the material part only; payload.material.ticker is always material-only.
     let cxTicker: string | undefined;
     if (typeof payload.ticker === 'string') {
       if (payload.ticker.includes('.')) {
-        // Already a full CX ticker; derive exchange code if still unknown.
         cxTicker = payload.ticker;
         if (!exchangeCode) {
           const dot = payload.ticker.lastIndexOf('.');
           if (dot > 0) exchangeCode = payload.ticker.slice(dot + 1);
         }
-      } else {
-        // Material-only ticker — combine with exchange code.
-        if (exchangeCode) cxTicker = `${payload.ticker}.${exchangeCode}`;
+      } else if (exchangeCode) {
+        cxTicker = `${payload.ticker}.${exchangeCode}`;
       }
     } else if (payload.material && typeof payload.material === 'object') {
-      const mat = payload.material as Record<string, unknown>;
-      if (typeof mat.ticker === 'string' && exchangeCode) {
-        cxTicker = `${mat.ticker}.${exchangeCode}`;
+      const ticker = (payload.material as Record<string, unknown>).ticker;
+      if (typeof ticker === 'string' && exchangeCode) {
+        cxTicker = `${ticker}.${exchangeCode}`;
       }
     }
 
     if (!cxTicker || !exchangeCode) {
       warn('COMEX_BROKER_DATA: could not parse ticker/exchange', payload);
+      useConnectionStore.getState().incrementDiscarded();
       return;
     }
 
-    // Extract station naturalId from the address lines and populate the
-    // dynamic exchange store (code→naturalId). The exchange object itself
-    // has no naturalId field, but the address always has a STATION line.
-    const address = payload.address as { lines?: Array<{ type?: string; entity?: { naturalId?: string } }> } | undefined;
-    const stationLine = address?.lines?.find(l => l.type === 'STATION');
-    const stationNaturalId = stationLine?.entity?.naturalId;
-    if (stationNaturalId) {
+    // The exchange object carries no naturalId, but the address always has a
+    // STATION line — feed the dynamic code→naturalId mapping from it.
+    const address = payload.address as
+      | { lines?: Array<{ type?: string; entity?: { naturalId?: string } }> }
+      | undefined;
+    const stationNaturalId = address?.lines?.find((l) => l.type === 'STATION')?.entity
+      ?.naturalId;
+    if (typeof stationNaturalId === 'string') {
       useExchangeStore.getState().setExchange(exchangeCode, stationNaturalId);
     }
 
@@ -755,11 +847,10 @@ export function initMessageHandlers(): void {
         if (!o || typeof o !== 'object') return [];
         const order = o as Record<string, unknown>;
         const limit = order.limit as Record<string, unknown> | undefined;
-        const limitAmount = typeof limit?.amount === 'number' ? limit.amount : undefined;
-        if (limitAmount === undefined) return [];
+        if (typeof limit?.amount !== 'number') return [];
         const rawAmount = order.amount ?? order.itemCount ?? null;
         const amount = typeof rawAmount === 'number' ? rawAmount : null;
-        return [{ amount, limit: { amount: limitAmount } }];
+        return [{ amount, limit: { amount: limit.amount } }];
       });
     }
 
@@ -769,40 +860,4 @@ export function initMessageHandlers(): void {
     });
   });
 
-  // ============================================================================
-  // Alerts
-  // ============================================================================
-
-  typeHandlers.set('ALERTS_ALERTS', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { alerts?: PrunApi.Alert[] };
-    if (Array.isArray(payload?.alerts)) {
-      useAlertsStore.getState().setMany(payload.alerts);
-      useAlertsStore.getState().setFetched('websocket');
-    } else {
-      warn('ALERTS_ALERTS: unexpected payload structure', payload);
-    }
-  });
-
-  typeHandlers.set('ALERTS_ALERT', (msg: ProcessedMessage) => {
-    const alert = extractPayload(msg) as PrunApi.Alert;
-    if (alert?.id) {
-      useAlertsStore.getState().setOne(alert);
-    } else {
-      warn('ALERTS_ALERT: unexpected payload structure', alert);
-      useConnectionStore.getState().incrementDiscarded();
-    }
-  });
-
-  typeHandlers.set('ALERTS_ALERTS_DELETED', (msg: ProcessedMessage) => {
-    const payload = extractPayload(msg) as { alertIds?: string[] };
-    if (Array.isArray(payload?.alertIds)) {
-      const store = useAlertsStore.getState();
-      for (const id of payload.alertIds) {
-        store.removeOne(id);
-      }
-    } else {
-      warn('ALERTS_ALERTS_DELETED: unexpected payload structure', payload);
-      useConnectionStore.getState().incrementDiscarded();
-    }
-  });
 }
