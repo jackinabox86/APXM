@@ -2,7 +2,7 @@
 // action runner. Importing register-all registers the ACT modules.
 import '../../lib/act/register-all';
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSitesStore } from '../../stores/entities/sites';
 import { useStorageStore } from '../../stores/entities/storage';
 import { useShipsStore } from '../../stores/entities/ships';
@@ -16,19 +16,14 @@ import { extractPlanetNaturalId } from '../../lib/address';
 import { useSiteStaleness } from '../../hooks/useSiteStaleness';
 import { CX_STATION_NATURAL_IDS, exchangesStore } from '../../lib/act/_compat';
 import { serializeStorage, atSameLocation } from '../../lib/act/actions/utils';
-import { setupActGlobals } from '../../lib/act/globals-setup';
-import { ActionRunner } from '../../lib/act/runner/action-runner';
-import { Logger } from '../../lib/act/runner/logger';
-import { ActionRunnerPanel, type LogEntry } from './ActionRunnerPanel';
+import { ActionRunnerPanel } from './ActionRunnerPanel';
+import { PRIMARY, RunButtons, SECONDARY } from './RunButtons';
+import { useActRun } from './useActRun';
 import { buildActPackage } from './act-package';
 
 const FIELD =
   'w-full px-2 py-1.5 text-sm bg-apxm-bg border border-apxm-accent rounded ' +
   'text-apxm-text outline-none focus:border-prun-yellow appearance-none';
-const BUTTON = 'flex-1 min-h-touch px-4 py-2 text-sm rounded font-semibold disabled:opacity-40';
-const PRIMARY = `${BUTTON} bg-prun-yellow text-apxm-bg`;
-const SECONDARY = `${BUTTON} border border-apxm-accent text-apxm-muted hover:border-prun-yellow hover:text-prun-yellow`;
-const CANCEL = `${BUTTON} border border-status-critical/60 text-status-critical`;
 
 type Storage = ReturnType<ReturnType<typeof useStorageStore.getState>['getAll']>[number];
 
@@ -84,45 +79,11 @@ export function ActView({ target }: { target: ActTarget }) {
   const [chosenOrigin, setChosenOrigin] = useState<string | null>(null);
   const [chosenDestination, setChosenDestination] = useState('');
 
-  const [entries, setEntries] = useState<LogEntry[]>([]);
-  const [status, setStatus] = useState('');
-  const [isPreparing, setIsPreparing] = useState(false);
-  const [isRunning, setIsRunning] = useState(false);
-  const [isActReady, setIsActReady] = useState(false);
   // The ship the running package loads, and the one a finished package loaded.
   const loading = useRef<string | null>(null);
   const [loadedShipId, setLoadedShipId] = useState<string | null>(null);
 
-  const [runner] = useState(() => {
-    let nextId = 0;
-    return new ActionRunner({
-      log: new Logger((tag, content) =>
-        setEntries((prev) => [...prev, { id: nextId++, tag, content }])
-      ),
-      onBufferSplit: () => {},
-      onStart: () => setIsRunning(true),
-      onEnd: () => {
-        setIsRunning(false);
-        setIsActReady(false);
-      },
-      onComplete: () => setLoadedShipId(loading.current),
-      onStatusChanged: setStatus,
-      onActReady: () => setIsActReady(true),
-      autoConfirm: true,
-    });
-  });
-
-  // Leaving the form stops the run. A run still being prepared has not started
-  // yet, so the flag keeps it from starting with nobody watching.
-  const left = useRef(false);
-  useEffect(() => {
-    left.current = false;
-    setupActGlobals();
-    return () => {
-      left.current = true;
-      if (runner.isRunning) runner.cancel();
-    };
-  }, [runner]);
+  const run = useActRun(() => setLoadedShipId(loading.current));
 
   useExchangeStore((s) => s.exchanges);
   const warehouses = useWarehouseStore((s) => s.warehouses);
@@ -153,7 +114,7 @@ export function ActView({ target }: { target: ActTarget }) {
   });
   // Gone once the ship leaves.
   const shipToSend =
-    loadedShip && !loadedShip.flightId && planetId !== null && !isRunning ? loadedShip : null;
+    loadedShip && !loadedShip.flightId && planetId !== null && !run.isRunning ? loadedShip : null;
 
   const form = {
     days: parseFloat(days),
@@ -164,25 +125,16 @@ export function ActView({ target }: { target: ActTarget }) {
     destination,
   };
   const validNumber = type === 'burn' ? form.days > 0 : form.age >= 0;
-  const busy = isPreparing || isRunning;
+  const { busy } = run;
   const canRun = validNumber && missingData === null && !busy && !actionInFlight;
 
-  async function run(mode: 'preview' | 'execute') {
+  function start(mode: 'preview' | 'execute') {
     if (!canRun) return;
-    setEntries([]);
-    setStatus('');
-    setIsPreparing(true);
     setLoadedShipId(null);
     const target = destinations.find((o) => o.value === destination)?.store;
     loading.current = target?.type === 'SHIP_STORE' ? target.addressableId : null;
     const { pkg, config } = buildActPackage(type, siteName, form);
-    try {
-      if (!left.current) await runner[mode](pkg, config);
-    } finally {
-      setIsPreparing(false);
-      if (mode === 'preview') setStatus('');
-      if (left.current && runner.isRunning) runner.cancel();
-    }
+    void run.start((runner) => runner[mode](pkg, config));
   }
 
   return (
@@ -290,46 +242,21 @@ export function ActView({ target }: { target: ActTarget }) {
       )}
 
       <div className="flex gap-2">
-        {isRunning ? (
-          <>
-            {/* Stays in place between steps: if it came and went, SKIP would
-                slide under a finger tapping ACT quickly. */}
-            <button
-              onClick={() => {
-                setIsActReady(false);
-                runner.act();
-              }}
-              disabled={!isActReady}
-              className={PRIMARY}
-            >
-              ACT
-            </button>
-            <button
-              onClick={() => {
-                setIsActReady(false);
-                runner.skip();
-              }}
-              className={SECONDARY}
-            >
-              SKIP
-            </button>
-            <button onClick={() => runner.cancel()} className={CANCEL}>
-              CANCEL
-            </button>
-          </>
+        {run.isRunning ? (
+          <RunButtons run={run} />
         ) : (
           <>
-            <button onClick={() => run('preview')} disabled={!canRun} className={SECONDARY}>
+            <button onClick={() => start('preview')} disabled={!canRun} className={SECONDARY}>
               PREVIEW
             </button>
-            <button onClick={() => run('execute')} disabled={!canRun} className={shipToSend ? SECONDARY : PRIMARY}>
+            <button onClick={() => start('execute')} disabled={!canRun} className={shipToSend ? SECONDARY : PRIMARY}>
               EXECUTE
             </button>
           </>
         )}
       </div>
 
-      <ActionRunnerPanel entries={entries} status={status} isRunning={isRunning} />
+      <ActionRunnerPanel entries={run.entries} status={run.status} isRunning={run.isRunning} />
     </div>
   );
 }

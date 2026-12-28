@@ -38,7 +38,11 @@ export class ActionRunner {
     return this.stepMachine?.isRunning ?? false;
   }
 
-  async preview(pkg: UserData.ActionPackageData, config: ActionPackageConfig) {
+  async preview(
+    pkg: UserData.ActionPackageData,
+    config: ActionPackageConfig,
+    extraSteps: ActionStep[] = [],
+  ) {
     if (this.isRunning) {
       this.log.error('Action Package is already running');
       return;
@@ -49,6 +53,7 @@ export class ActionRunner {
     if (steps.length === 0) {
       return;
     }
+    steps.push(...extraSteps);
     this.log.info(formatTotals(steps));
     if (fail) {
       this.log.info('Generated steps for valid actions:');
@@ -59,7 +64,12 @@ export class ActionRunner {
     }
   }
 
-  async execute(pkg: UserData.ActionPackageData, config: ActionPackageConfig) {
+  /** Runs a package, then `extraSteps`. */
+  async execute(
+    pkg: UserData.ActionPackageData,
+    config: ActionPackageConfig,
+    extraSteps: ActionStep[] = [],
+  ) {
     if (this.isRunning) {
       this.log.error('Action Package is already running');
       return;
@@ -71,9 +81,18 @@ export class ActionRunner {
       this.log.error('Action Package execution failed');
       return;
     }
+    this.executeSteps([...steps, ...extraSteps]);
+  }
+
+  /** Runs steps that need no package to work them out. */
+  executeSteps(steps: ActionStep[]) {
+    if (this.isRunning) {
+      this.log.error('Action Package is already running');
+      return;
+    }
     // Step generation touches no DOM, so the lock is only taken once the
     // StepMachine is about to drive #container. It is held for the whole
-    // run, not this synchronous call — execute() returns right after start()
+    // run, not this synchronous call — executeSteps() returns right after start()
     // — and released by StepMachine.stop(), the one teardown point every run
     // reaches.
     if (!acquireActionLock()) {

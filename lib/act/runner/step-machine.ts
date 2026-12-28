@@ -199,7 +199,7 @@ export class StepMachine {
             return;
           }
           mark('step done');
-    log.success(description ?? info.description(next));
+          log.success(description ?? info.description(next));
           void this.startNext();
         },
         skip: () => {
@@ -224,7 +224,8 @@ export class StepMachine {
             throw AssertionError;
           }
         },
-        requestTile: async command => await this.requestBuffer(command, ensureCurrent),
+        requestTile: async (command, findReady) =>
+          await this.requestBuffer(command, ensureCurrent, findReady),
       });
     } catch (e) {
       if (e !== AssertionError && e !== StepAbandoned) {
@@ -241,14 +242,18 @@ export class StepMachine {
   private async requestBuffer(
     command: string,
     ensureCurrent: () => void,
+    findReady?: () => HTMLElement | null,
   ): Promise<PrunTile> {
     ensureCurrent();
+    // Preparing leaves whatever is open, a reusable MTRA form included, even if
+    // this step is then skipped.
+    clearMtraBufferCache();
     // Everything short of asking the server, so the tap only has that left.
     prepareMobileBuffer(command);
     await this.waitAct(`Open ${command}`);
     ensureCurrent();
     this.options.onStatusChanged(`Opening ${command}...`);
-    const opened = await openMobileBuffer(command);
+    const opened = await openMobileBuffer(command, findReady);
     ensureCurrent();
     const anchor = document.getElementById('container');
     if (!opened || !anchor) {

@@ -25,6 +25,8 @@ interface Data {
   to: string;
   ticker: string;
   amount: number;
+  /** Move whatever is there when the step runs; `amount` is then an estimate. */
+  loadAll?: boolean;
 }
 
 // Tracks the MTRA buffer command that is currently open (off-screen) so
@@ -60,25 +62,28 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
     const to = storagesStore.getById(data.to);
     const fromName = from ? serializeStorage(from) : 'NOT FOUND';
     const toName = to ? serializeStorage(to) : 'NOT FOUND';
-    return `Transfer ${fixed0(data.amount)} ${data.ticker} from ${fromName} to ${toName}`;
+    const quantity = data.loadAll ? 'all' : fixed0(data.amount);
+    return `Transfer ${quantity} ${data.ticker} from ${fromName} to ${toName}`;
   },
   execute: async ctx => {
     const { data, log, setStatus, requestTile, waitAct, waitActionFeedback, complete, skip, fail } =
       ctx;
     const assert: AssertFn = ctx.assert;
-    const { ticker, amount } = data;
+    const { ticker } = data;
 
     const from = storagesStore.getById(data.from);
     assert(from, 'Origin inventory not found');
     const to = storagesStore.getById(data.to);
     assert(to, 'Destination inventory not found');
 
-    if (!from.items.find(x => x.quantity?.material.ticker === ticker)) {
+    const stock = from.items.find(x => x.quantity?.material.ticker === ticker)?.quantity;
+    if (!stock) {
       log.warning(`No ${ticker} was transferred (not present in origin)`);
       skip();
       return;
     }
 
+    const amount = data.loadAll ? stock.amount : data.amount;
     if (amount <= 0) {
       log.warning(`No ${ticker} was transferred (target amount is 0)`);
       skip();
@@ -109,8 +114,6 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
       tile = { anchor };
       setStatus('Reusing MTRA buffer...');
     } else {
-      // Opening navigates away from the open form, even if the step is skipped.
-      lastMtraCommand = null;
       tile = await requestTile(command);
       lastMtraCommand = command;
     }

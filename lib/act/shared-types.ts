@@ -60,7 +60,8 @@ export interface ActionStepExecuteContext<T> extends ActionRunnerContext<T> {
   assert: AssertFn;
   // Never resolves without a tile: a failed open stops the run and unwinds
   // the step instead.
-  requestTile: (Command: string) => Promise<PrunTile>;
+  // `findReady` finds the opened buffer's content, for buffers with no form.
+  requestTile: (command: string, findReady?: () => HTMLElement | null) => Promise<PrunTile>;
 }
 
 export const configurableValue = 'Configure on Execution';
