@@ -20,9 +20,7 @@ export default defineConfig({
       gecko: {
         id: '{35dd3136-cfd9-430f-81f3-14dfea993579}',
         strict_min_version: '142.0',
-        // WXT's manifest types lag this AMO field, but Firefox requires it for
-        // the data-collection disclosure. Valid at runtime; types are behind.
-        // @ts-expect-error -- data_collection_permissions not yet in WXT types
+        // Firefox requires this data-collection disclosure.
         data_collection_permissions: {
           required: ['none'],
           optional: [],
