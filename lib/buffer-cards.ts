@@ -61,20 +61,32 @@ export function findCardRows(): HTMLElement[] {
   );
 }
 
-/**
- * Find the card a CREATE click just added: a row past `rowsBefore` whose text
- * contains `command` (case-insensitive; APEX shows the command in a subtitle
- * and the resolved name in the h4, so the whole row text is searched). Rows
- * that already existed never match — if our CREATE didn't take, the user's own
- * card for the same command must not be opened and then deleted at close.
- */
-export function findNewCardByCommand(command: string, rowsBefore: number): HTMLElement | null {
+/** Rows whose text contains `command` (case-insensitive; APEX shows the command
+ *  in a subtitle and the resolved name in the h4, so the whole row is searched). */
+function cardsMatching(command: string): HTMLElement[] {
   const needle = command.toLowerCase();
-  return (
-    findCardRows()
-      .slice(rowsBefore)
-      .find((li) => li.textContent?.toLowerCase().includes(needle)) ?? null
-  );
+  return findCardRows().filter((li) => li.textContent?.toLowerCase().includes(needle));
+}
+
+/** A card CREATE was clicked for, and how many cards matched its command before. */
+export interface CreatedCard {
+  command: string;
+  matchesBefore: number;
+}
+
+/** How many cards show `command`. Read just before CREATE, for findNewCardByCommand. */
+export function countCards(command: string): number {
+  return cardsMatching(command).length;
+}
+
+/**
+ * Find the card a CREATE click just added: a match for `command` past the
+ * `matchesBefore` that already existed. Those never count: if our CREATE didn't
+ * take, the user's own card for the same command must not be opened and then
+ * deleted at close.
+ */
+export function findNewCardByCommand(command: string, matchesBefore: number): HTMLElement | null {
+  return cardsMatching(command)[matchesBefore] ?? null;
 }
 
 function readCard(li: HTMLElement): BufferCard {
@@ -253,19 +265,28 @@ async function removeCardRow(
 }
 
 /**
- * Delete the LAST card whose text matches `command` (case-insensitive) from
- * the open card list. Cards append at the end, so on a stack that already
- * held a user card with the same command, the last match is the one a driven
- * action just created (#84 prevention). Lock-free — for callers already
- * inside a locked action; assumes the card list is open.
+ * Delete the cards a driven action created. Cards that never appeared are
+ * skipped, so the user's own card for the same command is never picked. All
+ * are clicked at once. Returns the commands
+ * whose card is still there. Assumes the card list is open and the caller
+ * holds the action lock.
  */
-export async function deleteLastCardMatching(command: string): Promise<boolean> {
-  const needle = command.toLowerCase();
-  const result = await removeCardRow((rows) => {
-    const matches = rows.filter((li) => li.textContent?.toLowerCase().includes(needle));
-    return matches[matches.length - 1] ?? null;
+export async function deleteCreatedCards(cards: CreatedCard[]): Promise<string[]> {
+  const targets = cards.flatMap((card) => {
+    const row = findNewCardByCommand(card.command, card.matchesBefore);
+    return row ? [{ command: card.command, row }] : [];
   });
-  return result.done ? false : result.ok;
+  if (targets.length === 0) return [];
+  // APEX renders the remove buttons only in edit mode.
+  const lacksButton = () => targets.some(({ row }) => !findRemoveButton(row));
+  if (lacksButton()) {
+    findEditToggle()?.click();
+    await waitForElement(() => (lacksButton() ? null : document.body), STEP_TIMEOUT_MS);
+  }
+  for (const { row } of targets) findRemoveButton(row)?.click();
+  const left = () => targets.filter(({ row }) => row.isConnected);
+  await waitForElement(() => (left().length === 0 ? document.body : null), DELETE_SETTLE_MS);
+  return left().map(({ command }) => command);
 }
 
 /**

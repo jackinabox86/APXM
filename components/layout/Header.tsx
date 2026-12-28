@@ -102,15 +102,18 @@ function SettingsCog() {
 function RefreshNextBase() {
   const sites = useSitesStore((s) => s.entities);
   const siteStatus = useRefreshState((s) => s.siteStatus);
+  const acceptsMore = useRefreshState((s) => s.acceptsMore);
   const actionInFlight = useGameState((s) => s.actionInFlight);
 
   const siteIds = Array.from(sites.keys());
   const remaining = siteIds.filter((id) => siteStatus.get(id) !== 'success');
   // A base that failed waits behind the untried ones, so it can't block them.
-  const nextId = remaining.find((id) => siteStatus.get(id) !== 'error') ?? remaining[0];
-  const refreshing = remaining.some((id) => siteStatus.get(id) === 'loading');
+  // One already on its way is skipped, so each tap takes another base.
+  const waiting = remaining.filter((id) => siteStatus.get(id) !== 'loading');
+  const nextId = waiting.find((id) => siteStatus.get(id) !== 'error') ?? waiting[0];
+  const refreshing = waiting.length < remaining.length;
   const done = siteIds.length > 0 && remaining.length === 0;
-  const disabled = !nextId || actionInFlight;
+  const disabled = !nextId || (actionInFlight && !acceptsMore);
 
   return (
     <>

@@ -10,6 +10,7 @@ import { describe, it, expect, beforeEach, beforeAll, vi } from 'vitest';
 vi.mock('../../mobile-buffer-navigator', () => ({
   openMobileBuffer: vi.fn(async () => true),
   closeMobileBuffer: vi.fn(async () => {}),
+  prepareMobileBuffer: vi.fn(),
 }));
 
 import { StepMachine } from '../runner/step-machine';

@@ -12,6 +12,7 @@ import { beginEntityBatch, endEntityBatch } from '../stores/entities';
 import { populateStoresFromFio, ensureReferenceData } from '../lib/fio';
 import { rehydrateAllStores } from '../stores/cache';
 import { warn, error as logError } from '../lib/debug/logger';
+import { mark } from '../lib/debug/timing';
 import { isDebugEnabled, createOverlay, markStep, markFailed, pollForAttribute, ensureDiagnosticsVisible } from '../lib/diagnostics';
 import { initRefreshMode, isAutoRefreshEnabled } from '../lib/buffer-refresh';
 import { startAutoRefresh } from '../lib/buffer-refresh';
@@ -133,6 +134,7 @@ export default defineContentScript({
         batchScheduled = true;
         setTimeout(() => {
           const batch = messageQueue.splice(0);
+          const t0 = performance.now();
           batchScheduled = false;
 
           beginEntityBatch();
@@ -148,6 +150,8 @@ export default defineContentScript({
             // Flush all entity stores — one set() per store, max 7 renders
             endEntityBatch();
           }
+
+          if (batch.length > 0) mark(`msgs ${batch.map((m) => `${m.direction === 'inbound' ? '<' : '>'}${m.messageType}/${(m.payload as { payload?: { message?: { messageType?: string } } })?.payload?.message?.messageType ?? ''}@${m.timestamp}:${m.rawSize}`).join(' ')} took ${(performance.now() - t0).toFixed(1)}`);
 
           // Single connection store update for the entire batch
           if (batch.length > 0) {

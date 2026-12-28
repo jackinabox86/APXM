@@ -46,8 +46,9 @@ This is the owner's real company. These change it, so stop before them and ask t
   only lists the steps.
 - In the game itself: anything that creates, sends, buys, sells, transfers or deletes.
 
-The owner allows **↻** in the header and on base rows. Each tap adds a card to the
-owner's Buffer stack and leaves it there, so tap only what the test needs.
+The owner allows **↻** in the header and on base rows. A refresh adds cards to the
+owner's Buffer stack and removes them when it ends. Compare the stack before and after a
+test, and remove only cards the test made.
 
 ## What emulation does not show
 

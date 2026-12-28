@@ -3,13 +3,16 @@
 // Vue adaptations:
 //   watchEffect(fill inputs reactively) → plain function called once before waitAct
 //   computed(() => cxWarehouse)         → inline getter () => cxWarehouse
-//   watchWhile(() => cond)              → await waitUntil(() => !cond)
+//   watchWhile(() => cond)              → await waitForStore(store, () => !cond)
 //   changeInputValue(el, val)           → setInputValue(el, val)
 //   warehouseAmount.value               → warehouseAmount()
 //   unwatch()                           → removed (no subscription to clean up)
 
 import { act } from '../act-registry';
-import { fixed0, fixed02, fixed1, clickElement, waitUntil, cxobStore } from '../_compat';
+import { fixed0, fixed02, fixed1, clickElement, waitForStore, cxobStore } from '../_compat';
+import { mark } from '../../debug/timing';
+import { useCxobStore } from '../../../stores/cxob';
+import { useStorageStore } from '../../../stores/entities/storage';
 import { setInputValue } from '../../buffer-refresh/dom-helpers';
 import { fillAmount } from '../actions/cx-buy/utils';
 import { storagesStore, exchangesStore, warehousesStore, materialsStore } from '../_compat';
@@ -111,8 +114,10 @@ export const CXPO_BUY = act.addActionStep<Data>({
     // could be hours stale.
     const hasFreshBook = () =>
       (cxobStore.getByTicker(cxTicker)?.receivedAt ?? -Infinity) >= requestedAt;
-    await waitUntil(hasFreshBook, 100, 8000).catch(() => {});
+    mark('cxpo form found');
+    await waitForStore(useCxobStore, hasFreshBook, 8000).catch(() => {});
 
+    mark('cxpo book ready');
     const filled = hasFreshBook() ? fillAmount(cxTicker, amount, priceLimit) : undefined;
 
     if (!filled) {
@@ -174,16 +179,18 @@ export const CXPO_BUY = act.addActionStep<Data>({
     const amountToFill = fillAmount(cxTicker, amount, priceLimit)?.amount ?? 0;
     const shouldWaitForUpdate = amountToFill > 0;
 
+    mark('cxpo click buy');
     await clickElement(buyButton!);
     await waitActionFeedback(tile);
 
     if (shouldWaitForUpdate) {
       setStatus('Waiting for storage update...');
-      await waitUntil(() => getWarehouseAmount() !== currentAmount);
+      await waitForStore(useStorageStore, () => getWarehouseAmount() !== currentAmount);
     } else {
       setStatus('Bid order created');
     }
 
+    mark('cxpo storage updated');
     complete();
   },
 });

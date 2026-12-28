@@ -2,7 +2,7 @@
 //
 // Vue adaptations:
 //   computed(() => X)               → inline getter () => X
-//   watchWhile(() => cond)          → await waitUntil(() => !cond)
+//   watchWhile(() => cond)          → await waitForStore(store, () => !cond)
 //   changeInputValue(el, val)       → setInputValue(el, val)
 //   destinationAmount.value         → destinationAmount()
 //
@@ -10,10 +10,14 @@
 
 import { act } from '../act-registry';
 import { serializeStorage } from '../actions/utils';
-import { fixed0, clickElement, waitUntil } from '../_compat';
-import { setInputValue } from '../../buffer-refresh/dom-helpers';
+import { fixed0, clickElement, waitForStore } from '../_compat';
+import { mark } from '../../debug/timing';
+import { useStorageStore } from '../../../stores/entities/storage';
+import { setInputValue, waitForElement } from '../../buffer-refresh/dom-helpers';
 import { storagesStore, materialsStore } from '../_compat';
+import type { Material } from '../_compat';
 import type { AssertFn } from '../shared-types';
+import type { PrunApi } from '../../../types/prun-api';
 import { selectMaterial } from './cont-utils';
 
 interface Data {
@@ -30,6 +34,21 @@ let lastMtraCommand: string | null = null;
 
 export function clearMtraBufferCache(): void {
   lastMtraCommand = null;
+}
+
+// How long to wait for the slider to show the predicted maximum.
+const SLIDER_SETTLE_MS = 300;
+
+// What fits in the destination, capped by what the origin holds.
+function predictMaxAmount(from: PrunApi.Store, to: PrunApi.Store, material: Material): number {
+  const epsilon = 0.000001;
+  const stock =
+    from.items.find(x => x.quantity?.material.ticker === material.ticker)?.quantity?.amount ?? 0;
+  return Math.min(
+    stock,
+    Math.floor((to.weightCapacity - to.weightLoad) / material.weight + epsilon),
+    Math.floor((to.volumeCapacity - to.volumeLoad) / material.volume + epsilon),
+  );
 }
 
 export const MTRA_TRANSFER = act.addActionStep<Data>({
@@ -90,6 +109,8 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
       tile = { anchor };
       setStatus('Reusing MTRA buffer...');
     } else {
+      // Opening navigates away from the open form, even if the step is skipped.
+      lastMtraCommand = null;
       tile = await requestTile(command);
       lastMtraCommand = command;
     }
@@ -104,8 +125,10 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
     const prevLeft = bufContainer.style.left;
     bufContainer.style.visibility = 'visible';
     bufContainer.style.left = '0px';
-    const ok = await selectMaterial(container!, ticker);
+    mark('mtra select start');
+    const ok = await selectMaterial(container!, tile.anchor, ticker);
 
+    mark('mtra select end');
     if (!ok) {
       bufContainer.style.left = prevLeft;
       bufContainer.style.visibility = prevVisibility;
@@ -113,10 +136,17 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
       return;
     }
 
-    const sliderNumbers = _$$(tile.anchor, 'rc-slider-mark-text').map(x =>
-      Number(x.textContent ?? 0),
+    // The slider's last mark is the most APEX will transfer. It keeps showing
+    // the previous material's until the new one is applied, so wait for the
+    // figure the stores predict; APEX's own wins if they still disagree.
+    const readMaxAmount = () =>
+      Math.max(..._$$(tile.anchor, 'rc-slider-mark-text').map(x => Number(x.textContent ?? 0)));
+    const expectedMax = predictMaxAmount(from, to, material);
+    await waitForElement(
+      () => (readMaxAmount() === expectedMax ? bufContainer : null),
+      SLIDER_SETTLE_MS,
     );
-    const maxAmount = Math.max(...sliderNumbers);
+    const maxAmount = readMaxAmount();
     const allInputs = _$$<HTMLInputElement>(tile.anchor, 'input');
     const amountInput = allInputs[1];
     assert(amountInput !== undefined, 'Amount input not found');
@@ -160,12 +190,14 @@ export const MTRA_TRANSFER = act.addActionStep<Data>({
     // Keep buffer on-screen through click and feedback: clicking a hidden/off-screen
     // button can cause unintended navigation or form submission on mobile WebKit.
     assert(transferButton, 'Transfer button not found');
+    mark('mtra click transfer');
     await clickElement(transferButton);
     await waitActionFeedback(tile);
     bufContainer.style.left = prevLeft;
     bufContainer.style.visibility = prevVisibility;
-    await waitUntil(() => getDestinationAmount() !== currentAmount);
+    await waitForStore(useStorageStore, () => getDestinationAmount() !== currentAmount);
 
+    mark('mtra storage updated');
     complete();
   },
 });

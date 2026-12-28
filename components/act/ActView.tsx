@@ -292,17 +292,18 @@ export function ActView({ target }: { target: ActTarget }) {
       <div className="flex gap-2">
         {isRunning ? (
           <>
-            {isActReady && (
-              <button
-                onClick={() => {
-                  setIsActReady(false);
-                  runner.act();
-                }}
-                className={PRIMARY}
-              >
-                ACT
-              </button>
-            )}
+            {/* Stays in place between steps: if it came and went, SKIP would
+                slide under a finger tapping ACT quickly. */}
+            <button
+              onClick={() => {
+                setIsActReady(false);
+                runner.act();
+              }}
+              disabled={!isActReady}
+              className={PRIMARY}
+            >
+              ACT
+            </button>
             <button
               onClick={() => {
                 setIsActReady(false);

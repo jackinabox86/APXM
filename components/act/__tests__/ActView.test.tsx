@@ -14,7 +14,7 @@ import {
 } from '../../../__tests__/fixtures/factories';
 
 // The runner drives the game; only what the form does around a run matters here.
-let finish: 'complete' | 'fail';
+let finish: 'complete' | 'fail' | 'wait';
 vi.mock('../../../lib/act/runner/action-runner', () => ({
   ActionRunner: class {
     isRunning = false;
@@ -22,6 +22,7 @@ vi.mock('../../../lib/act/runner/action-runner', () => ({
     async preview() {}
     async execute() {
       this.options.onStart();
+      if (finish === 'wait') return;
       if (finish === 'complete') this.options.onComplete();
       this.options.onEnd();
     }
@@ -106,5 +107,15 @@ describe('ActView SEND button', () => {
     finish = 'fail';
     await execute();
     expect(button(/^SEND/)).toBeUndefined();
+  });
+});
+
+describe('ActView ACT button', () => {
+  it('keeps its place, disabled, while a step is not ready for it', async () => {
+    finish = 'wait';
+    await execute();
+    const labels = [...button(/^ACT$/)!.parentElement!.children].map((b) => b.textContent);
+    expect(labels).toEqual(['ACT', 'SKIP', 'CANCEL']);
+    expect(button(/^ACT$/)!.disabled).toBe(true);
   });
 });

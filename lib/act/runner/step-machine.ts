@@ -9,10 +9,11 @@ import { Logger } from './logger';
 import { sleep } from '../_compat';
 import type { PrunTile } from '../runtime-types';
 import { waitActionFeedback } from '../action-feedback';
-import { openMobileBuffer, closeMobileBuffer } from '../../mobile-buffer-navigator';
+import { closeMobileBuffer, openMobileBuffer, prepareMobileBuffer } from '../../mobile-buffer-navigator';
 import { clearMtraBufferCache } from '../action-steps/MTRA_TRANSFER';
 import { useSettingsStore } from '../../../stores/settings';
 import { useGameState } from '../../../stores/gameState';
+import { mark } from '../../debug/timing';
 import { releaseActionLock } from '../action-lock';
 
 // Lock contract: ActionRunner acquires the shared action lock before start();
@@ -197,7 +198,8 @@ export class StepMachine {
           if (!isCurrent()) {
             return;
           }
-          log.success(description ?? info.description(next));
+          mark('step done');
+    log.success(description ?? info.description(next));
           void this.startNext();
         },
         skip: () => {
@@ -241,6 +243,8 @@ export class StepMachine {
     ensureCurrent: () => void,
   ): Promise<PrunTile> {
     ensureCurrent();
+    // Everything short of asking the server, so the tap only has that left.
+    prepareMobileBuffer(command);
     await this.waitAct(`Open ${command}`);
     ensureCurrent();
     this.options.onStatusChanged(`Opening ${command}...`);
@@ -256,9 +260,11 @@ export class StepMachine {
   }
 
   private async waitAct(status: string) {
+    mark(`act wait: ${status}`);
     this.options.onStatusChanged(status);
     this.options.onActReady();
     await new Promise<void>(resolve => (this.nextAct = resolve));
+    mark('act tapped');
   }
 
   private ensureRunning() {

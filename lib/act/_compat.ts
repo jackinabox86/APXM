@@ -261,6 +261,34 @@ export function waitUntil(
   });
 }
 
+/**
+ * waitUntil without the polling delay, for conditions that only depend on
+ * `store`: checked again on every change to it. Rejects with an Error after timeoutMs if it never does.
+ */
+export function waitForStore(
+  store: { subscribe: (listener: () => void) => () => void },
+  condition: () => boolean,
+  timeoutMs = 15000,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (condition()) {
+      resolve();
+      return;
+    }
+    const unsubscribe = store.subscribe(() => {
+      if (condition()) {
+        clearTimeout(timeout);
+        unsubscribe();
+        resolve();
+      }
+    });
+    const timeout = setTimeout(() => {
+      unsubscribe();
+      reject(new Error('waitForStore timed out'));
+    }, timeoutMs);
+  });
+}
+
 export function focusElement(el: Element): void {
   (el as HTMLElement).focus();
 }

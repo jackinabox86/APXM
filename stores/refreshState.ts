@@ -7,11 +7,14 @@ interface RefreshState {
   completedCount: number;
   totalCount: number;
   siteStatus: Map<string, SiteRefreshStatus>;
+  /** A refresh is running that further bases can join. */
+  acceptsMore: boolean;
 
   startRefresh: (siteIds: string[]) => void;
   updateSiteStatus: (siteId: string, status: SiteRefreshStatus) => void;
   completeRefresh: () => void;
   setMode: (mode: RefreshMode) => void;
+  setAcceptsMore: (acceptsMore: boolean) => void;
 }
 
 export const useRefreshState = create<RefreshState>((set, get) => ({
@@ -20,6 +23,7 @@ export const useRefreshState = create<RefreshState>((set, get) => ({
   completedCount: 0,
   totalCount: 0,
   siteStatus: new Map(),
+  acceptsMore: false,
 
   startRefresh: (siteIds: string[]) => {
     const status = new Map<string, SiteRefreshStatus>();
@@ -49,5 +53,9 @@ export const useRefreshState = create<RefreshState>((set, get) => ({
 
   setMode: (mode: RefreshMode) => {
     set({ mode });
+  },
+
+  setAcceptsMore: (acceptsMore: boolean) => {
+    set({ acceptsMore });
   },
 }));
