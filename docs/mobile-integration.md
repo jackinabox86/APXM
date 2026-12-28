@@ -64,13 +64,17 @@ for (const char of ticker) {
 }
 ```
 
+`selectMaterial()` types without the pauses first, and falls back to them if no suggestion shows within 400 ms.
+
 **Search term**: APEX's MaterialSelector accepts the ticker directly (e.g., `LC`, `H2O`). Do not convert to a display name — `PrunApi.Material.name` is camelCase (`"aiAssistedLabCoat"`) which does not match APEX's display strings.
 
 **Suggestion matching**: Match entries by `C.ColoredIcon.label` text content against the ticker. The suggestion row shows `[TICKER]  [Full Name]`; the label element contains the ticker.
 
 **Mobile CSS variants**: `C.MaterialSelector` exposes both `input` and `inputMobile` (and similar pairs for other states). On the current APEX mobile build only the desktop-named `input` class is present in the DOM — check `inputMobile` first with a short timeout, fall back to `input`.
 
-**Suggestion list location**: Renders inside the `suggestionsContainer` element (not a React portal). Search within the MaterialSelector container, not `document.body`.
+**Suggestion list location**: Renders in `suggestionsContainer`, which is a sibling of the MaterialSelector `container`, not inside it. Search the open buffer (`tile.anchor`).
+
+**Slider after selection**: The amount slider keeps the previous material's maximum until APEX applies the new one, even while the input is cleared and retyped. Compare it with what the stores predict before trusting it (`MTRA_TRANSFER.ts`).
 
 ### 3. Button Selection
 
@@ -100,3 +104,17 @@ A ship exposes three separate `PrunApi.Store` entries, all sharing the same `nam
 ### 5. `PrunApi.Material.name` is camelCase
 
 `material.name` from the API returns internal camelCase identifiers like `"pioneerLuxuryDrink"`, not display strings. APEX's MaterialSelector does **not** filter by this field — use the ticker instead. A `toDisplayName()` helper exists in `cont-utils.ts` if a display name is needed for other purposes.
+
+### 6. The Buffer Stack
+
+Seen in the live game on an emulated phone, 2026-12-28:
+
+- The card list's own heading is an `h2` reading "Buffer", like the entry on the stacks screen. Inside an open buffer there is no such heading, only the bottom bar's STACK, so waiting for the heading there always times out.
+- `BtnRemove` renders only in edit mode. Deleting updates the list at once, without waiting for the server.
+- Creating a card waits for the server, but several can be in flight at once.
+- APEX asks for a base's data as soon as its `BS` buffer opens. The answer still arrives after leaving the buffer.
+- Every return to the card list makes APEX ask the server for the data behind the cards in it (about 16 messages with 57 cards), which delays whatever was asked for next.
+
+### 7. Step Timings
+
+With `?apxm_debug`, each step of a refresh or an ACT run logs `[APXM T] <epoch ms> <step>`, and each message batch logs what arrived and when. Subtract two lines for a duration.

@@ -115,7 +115,8 @@ describe('Header refresh-next-base button', () => {
     vi.mocked(executeBufferRefresh).mockClear();
     act(() => {
       useSitesStore.getState().setAll(['a', 'b', 'c'].map((siteId) => createTestSite({ siteId })));
-      useRefreshState.setState({ siteStatus: new Map() });
+      useRefreshState.setState({ siteStatus: new Map(), acceptsMore: false });
+      useGameState.setState({ actionInFlight: false });
     });
   });
   afterEach(() => act(() => useSitesStore.getState().clear()));
@@ -135,6 +136,23 @@ describe('Header refresh-next-base button', () => {
     setStatus([['a', 'error'], ['b', 'success'], ['c', 'success']]);
     act(() => button().click());
     expect(executeBufferRefresh).toHaveBeenLastCalledWith(expect.objectContaining({ siteId: 'a' }));
+  });
+
+  it('gives each tap during a refresh another base', () => {
+    act(() => {
+      useGameState.setState({ actionInFlight: true });
+      useRefreshState.setState({ acceptsMore: true });
+    });
+    setStatus([['a', 'loading']]);
+    act(() => button().click());
+    expect(executeBufferRefresh).toHaveBeenLastCalledWith(expect.objectContaining({ siteId: 'b' }));
+    setStatus([['a', 'loading'], ['b', 'loading'], ['c', 'loading']]);
+    expect(button().disabled).toBe(true);
+  });
+
+  it('is disabled while another action drives APEX', () => {
+    act(() => useGameState.setState({ actionInFlight: true }));
+    expect(button().disabled).toBe(true);
   });
 
   it('is disabled once every base is done', () => {

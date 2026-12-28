@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 vi.mock('../../mobile-buffer-navigator', () => ({
   openMobileBuffer: vi.fn(async () => true),
   closeMobileBuffer: vi.fn(async () => {}),
+  prepareMobileBuffer: vi.fn(),
 }));
 
 import { act } from '../act-registry';

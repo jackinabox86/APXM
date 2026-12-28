@@ -52,6 +52,7 @@ export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCar
 
   const mode = useRefreshState((s) => s.mode);
   const siteStatus = useRefreshState((s) => s.siteStatus.get(siteId));
+  const acceptsMore = useRefreshState((s) => s.acceptsMore);
   const setDetailView = useGameState((s) => s.setDetailView);
   const actionInFlight = useGameState((s) => s.actionInFlight);
 
@@ -69,9 +70,10 @@ export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCar
 
   const showRefreshButton = mode === 'manual' || mode === 'batch';
   const isLoading = siteStatus === 'loading';
-  // Another driver (action, batch, or this card's own refresh) holds the
-  // shared #container lock — a tap now would only be refused.
-  const refreshDisabled = isLoading || actionInFlight;
+  // Another driver (action or batch) holds the shared #container lock, so a tap
+  // now would only be refused. A running refresh takes more bases.
+  const blocked = actionInFlight && !acceptsMore;
+  const refreshDisabled = isLoading || blocked;
 
   function handleRefresh(): void {
     if (refreshDisabled) return;
@@ -81,7 +83,7 @@ export function SiteBurnCard({ summary, repairAgeDays, prodStatus }: SiteBurnCar
   const refreshIcon = isLoading ? '↻' : siteStatus === 'success' ? '✓' : siteStatus === 'error' ? '✗' : '↻';
   const refreshColor = isLoading
     ? 'text-apxm-muted cursor-wait'
-    : actionInFlight
+    : blocked
       ? 'text-apxm-muted opacity-30'
       : siteStatus === 'success'
         ? 'text-status-ok'

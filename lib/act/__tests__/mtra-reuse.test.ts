@@ -1,10 +1,11 @@
 // Consecutive transfers between the same two stores reuse the open MTRA form.
 // Opening anything else in between replaces that form, so it must be reopened:
 // an agent stage's pickup and load are separated by a post to its channel.
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../mobile-buffer-navigator', () => ({
   openMobileBuffer: vi.fn(async () => true),
+  prepareMobileBuffer: vi.fn(),
   closeMobileBuffer: vi.fn(async () => {}),
 }));
 
@@ -38,7 +39,10 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 20));
 let machine: StepMachine;
 afterEach(() => machine.cancel());
 
-it('reopens the form after another buffer was opened', async () => {
+beforeEach(() => vi.mocked(openMobileBuffer).mockClear());
+
+// `otherTapped`: preparing a buffer already leaves the form, tap or no tap.
+it.each([true, false])('reopens the form after another buffer (tapped: %s)', async (otherTapped) => {
   setupActGlobals();
   Object.assign(C, { MaterialSelector: { container: 'ms' }, Button: { btn: 'b' } });
   document.body.innerHTML = '<div id="container"></div>';
@@ -61,11 +65,15 @@ it('reopens the form after another buffer was opened', async () => {
   machine.start();
   await flush();
   for (let step = 0; step < 4; step++) {
-    machine.act();
+    if (step !== 2 || otherTapped) machine.act();
     await flush();
     if (step < 3) machine.skip();
     await flush();
   }
   const commands = vi.mocked(openMobileBuffer).mock.calls.map(([command]) => command);
-  expect(commands).toEqual(['MTRA from-from to-to', 'OTHER', 'MTRA from-from to-to']);
+  expect(commands).toEqual([
+    'MTRA from-from to-to',
+    ...(otherTapped ? ['OTHER'] : []),
+    'MTRA from-from to-to',
+  ]);
 });

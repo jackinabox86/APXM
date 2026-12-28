@@ -75,10 +75,17 @@ export async function navigateToStacksTopLevel(timeoutMs: number, maxAttempts: n
     if (isAtStacksTopLevel()) return true;
     const nav = findBackNav();
     if (!nav) return false;
+    const label = nav.textContent;
     nav.click();
-    // Wait for Buffer stack header — confirms we reached top level
-    const header = await waitForElement(findBufferStackHeader, timeoutMs);
-    if (header) return true;
+    // Wait for the Buffer stack header (top level), or the next way up from an
+    // intermediate level, which reads differently ("stack", then "stacks").
+    await waitForElement(() => {
+      const header = findBufferStackHeader();
+      if (header) return header;
+      const next = findBackNav();
+      return next && next.textContent !== label ? next : null;
+    }, timeoutMs);
+    if (isAtStacksTopLevel()) return true;
     // Header didn't appear — we may be at an intermediate level. Loop and try again.
   }
   return isAtStacksTopLevel();

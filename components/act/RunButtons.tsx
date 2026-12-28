@@ -9,11 +9,11 @@ const CANCEL = `${BUTTON} border border-status-critical/60 text-status-critical`
 export function RunButtons({ run }: { run: ActRun }) {
   return (
     <>
-      {run.isActReady && (
-        <button onClick={run.act} className={PRIMARY}>
-          ACT
-        </button>
-      )}
+      {/* Stays in place between steps: if it came and went, SKIP would slide
+          under a finger tapping ACT quickly. */}
+      <button onClick={run.act} disabled={!run.isActReady} className={PRIMARY}>
+        ACT
+      </button>
       <button onClick={run.skip} className={SECONDARY}>
         SKIP
       </button>

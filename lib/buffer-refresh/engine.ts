@@ -1,8 +1,8 @@
 /**
- * Core single-buffer open sequence.
+ * Opens base buffers in APEX's Buffer stack, several at a time.
  *
- * Programmatically opens a BS (base storage) buffer in APEX to trigger
- * the server to send fresh data through the existing WebSocket pipeline.
+ * Programmatically opens BS (base) buffers in APEX to trigger the server
+ * to send fresh data through the existing WebSocket pipeline.
  * This is the same technique rprun uses for XIT BURN — established,
  * molp-approved community practice.
  *
@@ -32,8 +32,15 @@ import {
   setInputValue,
   waitForElement,
 } from './dom-helpers';
+import { mark } from '../debug/timing';
 import { acquireActionLock, releaseActionLock } from '../act/action-lock';
-import { openCardList, deleteLastCardMatching, exitEditMode, findCardRows, findNewCardByCommand } from '../buffer-cards';
+import {
+  countCards,
+  deleteCreatedCards,
+  exitEditMode,
+  findNewCardByCommand,
+  type CreatedCard,
+} from '../buffer-cards';
 
 export class BufferRefreshError extends Error {
   constructor(
@@ -83,175 +90,293 @@ export function buildBufferCommand(siteId: string): string {
   return `BS ${siteId}`;
 }
 
+/** The refresh a tap started, while it can still take more bases. */
+let openRun: RefreshRun | null = null;
+
 /**
- * Execute a single buffer refresh: open a BS buffer to populate stores.
+ * Refresh one base: open its BS buffer so APEX asks the server for its data.
  *
- * Takes the shared action lock — the refresh drives the same #container as
- * contract/ship actions. Returns false without touching the DOM or the
- * site's refresh status when another action holds the lock: busy is not a
- * failure, so the card keeps showing whatever it showed before.
+ * Taps made while a refresh is running join it instead of being dropped.
+ * Otherwise this takes the shared action lock, since a refresh drives the same
+ * #container as contract/ship actions, and holds it until every base that
+ * joined is done. Returns false without touching the DOM or the site's refresh
+ * status when another action holds the lock: busy is not a failure, so the
+ * card keeps showing whatever it showed before.
  */
 export async function executeBufferRefresh(options: BufferRefreshOptions): Promise<boolean> {
+  if (openRun) return openRun.add(options);
+
   if (!acquireActionLock()) {
     console.warn('[APXM BufferRefresh] another action is running; refresh skipped');
     return false;
   }
+  const run = new RefreshRun();
+  openRun = run;
+  useRefreshState.getState().setAcceptsMore(true);
+  const result = run.add(options);
   try {
-    return await runBufferRefresh(options);
+    await run.start();
   } finally {
+    openRun = null;
+    useRefreshState.getState().setAcceptsMore(false);
     releaseActionLock();
   }
+  return result;
+}
+
+/** Refresh one base on its own. Caller must hold the action lock. */
+export async function runBufferRefresh(options: BufferRefreshOptions): Promise<boolean> {
+  const run = new RefreshRun();
+  const result = run.add(options);
+  await run.start();
+  return result;
+}
+
+interface RefreshJob {
+  siteId: string;
+  command: string;
+  stepTimeoutMs: number;
+  dataTimeoutMs: number;
+  /** Our card, once CREATE has been clicked. */
+  card: CreatedCard;
+  /** When to give up on the card row appearing. */
+  rowDeadline: number;
+  settle: (ok: boolean) => void;
 }
 
 /**
- * The refresh sequence itself. Caller must hold the action lock.
+ * One pass through APEX's Buffer stack, for one base or many.
+ *
+ * Each base costs three server round trips: create the card, fetch the data,
+ * delete the card. Run back to back they are nearly all of a refresh, so they
+ * overlap instead: the next card is created while the last one's data is on
+ * its way, and all cards are deleted together at the end.
  *
  * APEX asks the server for a base's workforce and production only the first
  * time its buffer is opened after a page load. Once both have arrived there is
  * nothing more to fetch, so a repeat refresh succeeds without touching APEX.
- *
- * Returns true on success, false on failure. Always restores container
- * styles in the finally block — no visual leak on error.
  */
-export async function runBufferRefresh(options: BufferRefreshOptions): Promise<boolean> {
-  const {
-    siteId,
-    command,
-    stepTimeoutMs = 1500,
-    apexLoadTimeoutMs = 10000,
-    dataTimeoutMs = 10000,
-  } = options;
-  const store = useRefreshState.getState();
+class RefreshRun {
+  /** Waiting for a card. */
+  private queued: RefreshJob[] = [];
+  /** Card created, its row not opened yet. */
+  private created: RefreshJob[] = [];
+  /** Card opened, data on its way. */
+  private fetching = new Set<RefreshJob>();
+  /** Every card CREATE was clicked for, to delete at the end (#84: cards are
+   *  server-synced litter). */
+  private toDelete: CreatedCard[] = [];
+  private pending = new Map<string, Promise<boolean>>();
+  private apexLoadTimeoutMs = 10000;
+  private wake: () => void = () => {};
+  private done!: () => void;
+  private finished = new Promise<void>((resolve) => (this.done = resolve));
 
-  if (isBurnDataLive(siteId)) {
-    store.updateSiteStatus(siteId, 'success');
-    return true;
+  /** Resolves with the base's outcome once the whole run has cleaned up. */
+  add(options: BufferRefreshOptions): Promise<boolean> {
+    const { siteId, command, stepTimeoutMs = 1500, dataTimeoutMs = 10000 } = options;
+    const already = this.pending.get(siteId);
+    if (already) return already;
+
+    const { updateSiteStatus } = useRefreshState.getState();
+    if (isBurnDataLive(siteId)) {
+      updateSiteStatus(siteId, 'success');
+      return Promise.resolve(true);
+    }
+    if (options.apexLoadTimeoutMs !== undefined) this.apexLoadTimeoutMs = options.apexLoadTimeoutMs;
+
+    updateSiteStatus(siteId, 'loading');
+    const outcome = new Promise<boolean>((resolve) => {
+      const settle = (ok: boolean) => {
+        this.pending.delete(siteId);
+        updateSiteStatus(siteId, ok ? 'success' : 'error');
+        resolve(ok);
+      };
+      this.queued.push({
+        siteId,
+        command,
+        stepTimeoutMs,
+        dataTimeoutMs,
+        card: { command, matchesBefore: 0 },
+        rowDeadline: 0,
+        settle,
+      });
+    });
+    const result = outcome.then(async (ok) => {
+      await this.finished;
+      return ok;
+    });
+    this.pending.set(siteId, result);
+    this.wake();
+    return result;
   }
 
-  store.updateSiteStatus(siteId, 'loading');
+  /** Works until nothing is left. Always restores the container styles. */
+  async start(): Promise<void> {
+    let container: HTMLElement | null = null;
+    let saved: ReturnType<typeof saveContainerStyles> | null = null;
+    try {
+      if (this.queued.length === 0) return;
+      container = await waitForElement(getContainer, this.apexLoadTimeoutMs);
+      if (!container) {
+        throw new BufferRefreshError('precondition', '#container not found');
+      }
+      saved = saveContainerStyles(container);
+      // Neither the header nor a way back means APEX is still loading.
+      await waitForElement(() => findBufferStackHeader() ?? findBackNav(), this.apexLoadTimeoutMs);
+      applyRefreshHide(container);
 
-  const container = await waitForElement(getContainer, apexLoadTimeoutMs);
-  if (!container) {
-    console.error('[APXM BufferRefresh] #container not found');
-    store.updateSiteStatus(siteId, 'error');
-    return false;
+      while (await this.step()) {
+        // Everything happens in step().
+      }
+    } catch (error) {
+      this.report(error);
+      for (const job of [...this.queued, ...this.created, ...this.fetching]) job.settle(false);
+      await this.cleanUp();
+      // Taps that joined while cleaning up.
+      for (const job of this.queued) job.settle(false);
+    } finally {
+      if (container && saved) restoreContainerStyles(container, saved);
+      this.done();
+    }
   }
 
-  // Save styles before any manipulation
-  const saved = saveContainerStyles(container);
-  // Set once the card exists — the finally sweep deletes it (#84: refresh
-  // cards are server-synced litter just like the ACT navigator's).
-  let cardCreated = false;
-
-  try {
-    // Step 1: Ensure we're at the stacks top level.
-    // Wait for the Buffer stack header first — DOM may not be fully settled yet
-    // (e.g., on first run after page load). Only navigate if header doesn't appear.
-    if (!isAtStacksTopLevel()) {
-      const header = await waitForElement(findBufferStackHeader, stepTimeoutMs);
-      if (!header) {
-        // Neither the header nor a way back means APEX is still loading.
-        await waitForElement(() => findBufferStackHeader() ?? findBackNav(), apexLoadTimeoutMs);
-        const reached = await navigateToStacksTopLevel(stepTimeoutMs);
-        if (!reached) {
-          throw new BufferRefreshError('precondition', 'Could not navigate back to stacks top level');
+  /** Does the next useful thing. False once there is nothing left to do. */
+  private async step(): Promise<boolean> {
+    if (isAtStacksTopLevel()) {
+      for (const job of this.created) {
+        const row = findNewCardByCommand(job.command, job.card.matchesBefore);
+        if (row) {
+          this.open(job, row);
+          return true;
         }
       }
     }
 
-    // Step 2-3: Hide container off-screen
-    applyRefreshHide(container);
-
-    // Step 4: Click the Buffer stack header to open it
-    const stackHeader = findBufferStackHeader();
-    if (!stackHeader) {
-      throw new BufferRefreshError('click-stack', 'Buffer stack header disappeared');
+    const next = this.queued.shift();
+    if (next) {
+      await this.createCard(next);
+      return true;
     }
-    stackHeader.click();
 
-    // Step 5: Wait for "Add New Card" button to appear
+    const overdue = this.created.find((job) => Date.now() >= job.rowDeadline);
+    if (overdue) {
+      this.created.splice(this.created.indexOf(overdue), 1);
+      this.report(new BufferRefreshError('wait-card', `Card for "${overdue.command}" did not appear`));
+      overdue.settle(false);
+      return true;
+    }
+
+    if (this.created.length > 0) {
+      if (!isAtStacksTopLevel()) await this.showList(this.created[0].stepTimeoutMs);
+      await this.changed(Math.min(...this.created.map((job) => job.rowDeadline)));
+      return true;
+    }
+    if (this.fetching.size > 0) {
+      await this.changed();
+      return true;
+    }
+    if (this.toDelete.length > 0) {
+      await this.cleanUp();
+      return true;
+    }
+    return false;
+  }
+
+  private async createCard(job: RefreshJob): Promise<void> {
+    const { command, stepTimeoutMs } = job;
+    try {
+      const addButton = await this.showList(stepTimeoutMs);
+      mark(`refresh create ${command}`);
+      addButton.click();
+
+      const input = await waitForElement(getCommandInput, stepTimeoutMs);
+      if (!input) throw new BufferRefreshError('wait-input', 'Command input did not appear');
+      setInputValue(input, command);
+
+      // APEX renders CREATE after the input changes.
+      const createBtn = await waitForElement(findCreateButton, stepTimeoutMs);
+      if (!createBtn) throw new BufferRefreshError('click-create', 'CREATE button not found');
+      job.card = { command, matchesBefore: countCards(command) };
+      createBtn.click();
+      this.toDelete.push(job.card);
+      // A server round trip, and slower the more bases are on their way.
+      job.rowDeadline = Date.now() + 4 * stepTimeoutMs;
+      this.created.push(job);
+    } catch (error) {
+      this.report(error);
+      findCancelButton()?.click();
+      job.settle(false);
+    }
+  }
+
+  private open(job: RefreshJob, row: HTMLElement): void {
+    this.created.splice(this.created.indexOf(job), 1);
+    this.fetching.add(job);
+    mark(`refresh open ${job.command}`);
+    row.click();
+    void waitForBurnData(job.siteId, job.dataTimeoutMs).then((arrived) => {
+      mark(`refresh data ${arrived ? 'captured' : 'MISSING'} ${job.command}`);
+      if (!arrived) {
+        this.report(new BufferRefreshError('wait-data', `No complete burn data arrived for "${job.command}"`));
+      }
+      this.fetching.delete(job);
+      job.settle(arrived);
+      this.wake();
+    });
+  }
+
+  /** Bring up the Buffer stack's card list. Returns its Add New Card button. */
+  private async showList(stepTimeoutMs: number): Promise<HTMLElement> {
+    if (!isAtStacksTopLevel() && !(await navigateToStacksTopLevel(stepTimeoutMs))) {
+      throw new BufferRefreshError('precondition', 'Could not navigate back to stacks top level');
+    }
+    if (!findAddNewCardButton()) findBufferStackHeader()?.click();
     const addButton = await waitForElement(findAddNewCardButton, stepTimeoutMs);
     if (!addButton) {
       throw new BufferRefreshError('wait-add-button', 'Add New Card button did not appear');
     }
+    return addButton;
+  }
 
-    // Step 6: Click "Add New Card"
-    addButton.click();
-
-    // Step 7: Wait for command input to appear
-    const input = await waitForElement(getCommandInput, stepTimeoutMs);
-    if (!input) {
-      throw new BufferRefreshError('wait-input', 'Command input did not appear');
-    }
-
-    // Step 8: Set the command text
-    setInputValue(input, command);
-
-    // Step 9: Wait for CREATE button (APEX React renders it after input change)
-    const createBtn = await waitForElement(findCreateButton, stepTimeoutMs);
-    if (!createBtn) {
-      throw new BufferRefreshError('click-create', 'CREATE button not found');
-    }
-    // Only a row added by our CREATE counts: a user's existing card for the
-    // same command must never be opened and then deleted at cleanup.
-    const rowsBeforeCreate = findCardRows().length;
-    createBtn.click();
-
-    // Step 10: Wait for the new card to appear
-    const card = await waitForElement(
-      () => findNewCardByCommand(command, rowsBeforeCreate),
-      stepTimeoutMs
-    );
-    if (!card) {
-      throw new BufferRefreshError('wait-card', `Card for "${command}" did not appear`);
-    }
-    cardCreated = true;
-
-    // Step 11: Click the card to trigger the server data request
-    card.click();
-
-    // Step 12: Done when the data itself has arrived, not after a fixed time
-    if (!(await waitForBurnData(siteId, dataTimeoutMs))) {
-      throw new BufferRefreshError('wait-data', `No complete burn data arrived for "${command}"`);
-    }
-
-    store.updateSiteStatus(siteId, 'success');
-    return true;
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    console.error('[APXM BufferRefresh]', msg);
-    store.updateSiteStatus(siteId, 'error');
-    return false;
-  } finally {
-    // Dismiss any open add-card dialog left behind on error
-    const cancelBtn = findCancelButton();
-    if (cancelBtn) cancelBtn.click();
-
-    // Navigate back to stacks top level so next run starts clean.
-    // Iterative — handles multi-level depth (e.g., PROD buffer → buffer list → stacks).
-    if (!isAtStacksTopLevel()) {
-      await navigateToStacksTopLevel(stepTimeoutMs);
-    }
-
-    // Delete the card this run created (#84). Best-effort — a failed sweep
-    // never blocks restoring APEX.
-    if (cardCreated) {
-      try {
-        if (await openCardList()) {
-          if (!(await deleteLastCardMatching(command))) {
-            console.warn(`[APXM BufferRefresh] could not delete created card "${command}"`);
-          }
-          await exitEditMode();
-          if (!isAtStacksTopLevel()) {
-            await navigateToStacksTopLevel(stepTimeoutMs);
-          }
-        }
-      } catch (cleanupError) {
-        console.warn('[APXM BufferRefresh] card cleanup failed:', cleanupError);
+  /** Best-effort: a failed sweep never blocks restoring APEX. */
+  private async cleanUp(): Promise<void> {
+    const cards = this.toDelete;
+    this.toDelete = [];
+    try {
+      findCancelButton()?.click();
+      if (cards.length === 0) return;
+      mark(`refresh delete ${cards.length}`);
+      await this.showList(1500);
+      const left = await deleteCreatedCards(cards);
+      if (left.length > 0) {
+        console.warn(`[APXM BufferRefresh] could not delete created cards: ${left.join(', ')}`);
       }
+      await exitEditMode();
+      mark('refresh delete done');
+    } catch (error) {
+      console.warn('[APXM BufferRefresh] card cleanup failed:', error);
     }
+  }
 
-    // Always restore container styles — no visual leak
-    restoreContainerStyles(container, saved);
+  /** Resolves on the next DOM change, new tap, data arrival, or at the deadline. */
+  private changed(deadline?: number): Promise<void> {
+    return new Promise((resolve) => {
+      const finish = () => {
+        observer.disconnect();
+        clearTimeout(timer);
+        this.wake = () => {};
+        resolve();
+      };
+      const observer = new MutationObserver(finish);
+      observer.observe(document.body, { childList: true, subtree: true });
+      const timer =
+        deadline === undefined ? undefined : setTimeout(finish, Math.max(0, deadline - Date.now()));
+      this.wake = finish;
+    });
+  }
+
+  private report(error: unknown): void {
+    console.error('[APXM BufferRefresh]', error instanceof Error ? error.message : String(error));
   }
 }

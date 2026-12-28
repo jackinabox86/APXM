@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { executeBufferRefresh } from '../engine';
 import { buildApexStack } from '../../../__tests__/fixtures/apex-stack';
 import {
@@ -28,7 +28,7 @@ beforeEach(() => {
 
 describe('executeBufferRefresh card cleanup (#84)', () => {
   it('deletes the BS card it created after the refresh', async () => {
-    const { list } = buildApexStack({ onCardOpen: deliverBurnData });
+    const { list } = buildApexStack({ onCardOpen: () => deliverBurnData() });
     const ok = await executeBufferRefresh({
       siteId: 'site-1',
       command: 'BS ZV-307b',
@@ -41,7 +41,7 @@ describe('executeBufferRefresh card cleanup (#84)', () => {
   it('leaves a pre-existing user card with the same command untouched', async () => {
     const { list } = buildApexStack({
       existingCards: ['BS ZV-307b'],
-      onCardOpen: deliverBurnData,
+      onCardOpen: () => deliverBurnData(),
     });
     const ok = await executeBufferRefresh({
       siteId: 'site-1',
@@ -57,7 +57,7 @@ describe('executeBufferRefresh card cleanup (#84)', () => {
   it('does not open or delete a user card when CREATE adds no row', async () => {
     const { container, list } = buildApexStack({
       existingCards: ['BS ZV-307b'],
-      onCardOpen: deliverBurnData,
+      onCardOpen: () => deliverBurnData(),
     });
     container.addEventListener(
       'click',
@@ -78,7 +78,7 @@ describe('executeBufferRefresh card cleanup (#84)', () => {
   });
 
   it('restores container styles after the run', async () => {
-    const { container } = buildApexStack({ onCardOpen: deliverBurnData });
+    const { container } = buildApexStack({ onCardOpen: () => deliverBurnData() });
     container.style.position = 'relative';
     await executeBufferRefresh({ siteId: 'site-1', command: 'BS X', stepTimeoutMs: 100 });
     expect(container.style.position).toBe('relative');
@@ -88,7 +88,7 @@ describe('executeBufferRefresh card cleanup (#84)', () => {
 
 describe('executeBufferRefresh action lock', () => {
   it('refuses without touching the DOM or the site status while another action holds the lock', async () => {
-    const { container } = buildApexStack({ onCardOpen: deliverBurnData });
+    const { container } = buildApexStack({ onCardOpen: () => deliverBurnData() });
     container.style.position = 'relative';
     const before = container.outerHTML;
     useRefreshState.getState().updateSiteStatus('site-1', 'success');
@@ -104,29 +104,62 @@ describe('executeBufferRefresh action lock', () => {
     expect(isActionInFlight()).toBe(true);
   });
 
-  it('runs only the first of two concurrent refreshes', async () => {
-    const { list } = buildApexStack({ onCardOpen: deliverBurnData });
-    const cardsCreated: string[] = [];
-    new MutationObserver((records) => {
-      for (const r of records) {
-        for (const node of r.addedNodes) {
-          cardsCreated.push((node as HTMLElement).querySelector('h4')?.textContent ?? '');
-        }
-      }
-    }).observe(list, { childList: true });
+  it('takes further bases while it runs, and frees the lock once all are done', async () => {
+    const { list } = buildApexStack({
+      existingCards: ['BS C'],
+      onCardOpen: (command) =>
+        setTimeout(() => deliverBurnData({ 'BS A': 'a', 'BS B': 'b', 'BS C': 'c' }[command]), 20),
+      createDelayMs: 20,
+    });
+    const refresh = (siteId: string, command: string) =>
+      executeBufferRefresh({ siteId, command, stepTimeoutMs: 100 });
 
-    // The lock is taken before the entry path's first await, so the call
-    // made first wins, not whichever happens to reach the DOM first.
-    const first = executeBufferRefresh({ siteId: 'site-1', command: 'BS A', stepTimeoutMs: 100 });
-    const second = executeBufferRefresh({ siteId: 'site-2', command: 'BS B', stepTimeoutMs: 100 });
+    const first = refresh('a', 'BS A');
+    expect(useRefreshState.getState().acceptsMore).toBe(true);
+    const second = refresh('b', 'BS B');
+    const again = refresh('b', 'BS B');
+    await vi.waitFor(() => expect(useRefreshState.getState().siteStatus.get('a')).toBe('success'));
+    const late = refresh('c', 'BS C');
 
-    expect(await first).toBe(true);
-    expect(await second).toBe(false);
-    expect(cardsCreated).toEqual(['BS A']);
+    expect(await Promise.all([first, second, again, late])).toEqual([true, true, true, true]);
+    expect(isActionInFlight()).toBe(false);
+    expect(useRefreshState.getState().acceptsMore).toBe(false);
+    // Only the user's own card is left, not one of the three created.
+    expect([...list.children].map((li) => li.className)).toEqual(['user-card']);
+  });
+
+  it('starts on a new tap at once, not when the previous base is done', async () => {
+    // The first base's data only comes once the second has been opened.
+    buildApexStack({
+      onCardOpen: (command) => {
+        if (command === 'BS B') ['a', 'b'].forEach((id) => deliverBurnData(id));
+      },
+    });
+    const first = executeBufferRefresh({ siteId: 'a', command: 'BS A', dataTimeoutMs: 500 });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const second = executeBufferRefresh({ siteId: 'b', command: 'BS B', dataTimeoutMs: 500 });
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+  });
+
+  it("fails one base without holding up or failing the others", async () => {
+    const { list } = buildApexStack({
+      onCardOpen: (command) => command === 'BS A' && deliverBurnData('a'),
+    });
+    const good = executeBufferRefresh({ siteId: 'a', command: 'BS A', stepTimeoutMs: 100 });
+    const bad = executeBufferRefresh({
+      siteId: 'b',
+      command: 'BS B',
+      stepTimeoutMs: 100,
+      dataTimeoutMs: 50,
+    });
+    expect(await good).toBe(true);
+    expect(await bad).toBe(false);
+    expect(useRefreshState.getState().siteStatus.get('b')).toBe('error');
+    expect(list.children.length).toBe(0);
   });
 
   it('holds the lock while running and releases it afterwards', async () => {
-    buildApexStack({ onCardOpen: deliverBurnData });
+    buildApexStack({ onCardOpen: () => deliverBurnData() });
     const run = executeBufferRefresh({ siteId: 'site-1', command: 'BS X', stepTimeoutMs: 100 });
     expect(isActionInFlight()).toBe(true);
     await run;
@@ -201,7 +234,7 @@ describe('executeBufferRefresh data arrival', () => {
 
   it('waits for APEX when tapped while it is still loading', async () => {
     // APEX's container is there, but empty until well after the step timeout.
-    const { container } = buildApexStack({ onCardOpen: deliverBurnData });
+    const { container } = buildApexStack({ onCardOpen: () => deliverBurnData() });
     const loadedContent = [...container.childNodes];
     container.replaceChildren();
 

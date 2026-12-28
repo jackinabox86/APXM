@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { openMobileBuffer, closeMobileBuffer } from '../mobile-buffer-navigator';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { openMobileBuffer, closeMobileBuffer, prepareMobileBuffer } from '../mobile-buffer-navigator';
 import { buildApexStack } from '../../__tests__/fixtures/apex-stack';
 
 beforeEach(() => {
@@ -51,6 +51,50 @@ describe('openMobileBuffer / closeMobileBuffer card cleanup (#84)', () => {
     await closeMobileBuffer();
     expect(container.style.position).toBe('relative');
     expect(container.style.visibility).toBe('');
+  });
+});
+
+describe('prepareMobileBuffer', () => {
+  const input = () => document.querySelector('input');
+
+  it('fills in the form but creates no card before the open', async () => {
+    const { list } = buildApexStack();
+    prepareMobileBuffer('FLT');
+    await vi.waitFor(() => expect(input()?.value).toBe('FLT'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(list.children.length).toBe(0);
+
+    expect(await openMobileBuffer('FLT')).toBe(true);
+    await closeMobileBuffer();
+    expect(list.children.length).toBe(0);
+  });
+
+  it('is replaced by the next step when its own was skipped', async () => {
+    const opened: string[] = [];
+    buildApexStack({ onCardOpen: (command) => opened.push(command) });
+    prepareMobileBuffer('CXPO A');
+    prepareMobileBuffer('CXPO B');
+    expect(await openMobileBuffer('CXPO B')).toBe(true);
+    expect(opened).toEqual(['CXPO B']);
+    await closeMobileBuffer();
+  });
+
+  it('leaves no form or hidden APEX behind when the run is cancelled', async () => {
+    const { container, list } = buildApexStack();
+    prepareMobileBuffer('FLT');
+    await closeMobileBuffer();
+    expect(input()).toBeNull();
+    expect(list.children.length).toBe(0);
+    expect(container.style.visibility).toBe('');
+  });
+
+  it('goes back from an open buffer without waiting out a timeout', async () => {
+    buildApexStack();
+    await openMobileBuffer('CXPO A');
+    const start = performance.now();
+    await openMobileBuffer('CXPO B');
+    expect(performance.now() - start).toBeLessThan(1000);
+    await closeMobileBuffer();
   });
 });
 

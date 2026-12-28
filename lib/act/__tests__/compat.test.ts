@@ -10,6 +10,7 @@ import {
   materialsStore,
   isFiniteOrder,
   calculatePlanetBurn,
+  waitForStore,
   waitUntil,
 } from '../_compat';
 import { useSitesStore } from '../../../stores/entities/sites';
@@ -224,5 +225,20 @@ describe('_compat waitUntil timer hygiene (#8)', () => {
     // Both the poll interval and the 15s timeout must be gone once resolved —
     // a lingering timeout timer per call is the leak this guards against.
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('_compat waitForStore', () => {
+  it('resolves on the store change itself, and rejects when none meets the condition', async () => {
+    const hasStore = () => useStorageStore.getState().getAll().length > 0;
+    await expect(waitForStore(useStorageStore, hasStore, 20)).rejects.toThrow('timed out');
+
+    const seen: string[] = [];
+    const wait = waitForStore(useStorageStore, hasStore).then(() => seen.push('resolved'));
+    useStorageStore.getState().setAll([createStorageWithItems('s1', [])]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seen).toEqual(['resolved']);
+    await wait;
   });
 });

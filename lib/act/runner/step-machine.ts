@@ -9,10 +9,11 @@ import { Logger } from './logger';
 import { sleep } from '../_compat';
 import type { PrunTile } from '../runtime-types';
 import { waitActionFeedback } from '../action-feedback';
-import { openMobileBuffer, closeMobileBuffer } from '../../mobile-buffer-navigator';
+import { closeMobileBuffer, openMobileBuffer, prepareMobileBuffer } from '../../mobile-buffer-navigator';
 import { clearMtraBufferCache } from '../action-steps/MTRA_TRANSFER';
 import { useSettingsStore } from '../../../stores/settings';
 import { useGameState } from '../../../stores/gameState';
+import { mark } from '../../debug/timing';
 import { releaseActionLock } from '../action-lock';
 
 // Lock contract: ActionRunner acquires the shared action lock before start();
@@ -197,6 +198,7 @@ export class StepMachine {
           if (!isCurrent()) {
             return;
           }
+          mark('step done');
           log.success(description ?? info.description(next));
           void this.startNext();
         },
@@ -243,11 +245,14 @@ export class StepMachine {
     findReady?: () => HTMLElement | null,
   ): Promise<PrunTile> {
     ensureCurrent();
+    // Preparing leaves whatever is open, a reusable MTRA form included, even if
+    // this step is then skipped.
+    clearMtraBufferCache();
+    // Everything short of asking the server, so the tap only has that left.
+    prepareMobileBuffer(command);
     await this.waitAct(`Open ${command}`);
     ensureCurrent();
     this.options.onStatusChanged(`Opening ${command}...`);
-    // Whatever was open is about to be replaced, a reusable MTRA form included.
-    clearMtraBufferCache();
     const opened = await openMobileBuffer(command, findReady);
     ensureCurrent();
     const anchor = document.getElementById('container');
@@ -260,9 +265,11 @@ export class StepMachine {
   }
 
   private async waitAct(status: string) {
+    mark(`act wait: ${status}`);
     this.options.onStatusChanged(status);
     this.options.onActReady();
     await new Promise<void>(resolve => (this.nextAct = resolve));
+    mark('act tapped');
   }
 
   private ensureRunning() {

@@ -5,6 +5,7 @@
 // confirmation / success / error.
 
 import { clickElement } from './_compat';
+import { mark } from '../debug/timing';
 import type { PrunTile } from './runtime-types';
 
 // APEX clears the progress state within seconds; a minute means the overlay
@@ -49,7 +50,8 @@ export async function waitActionFeedback(
   if (!firstOverlay) {
     return 'Action feedback overlay did not appear';
   }
-  let overlay = await followProgress(tile, firstOverlay);
+  mark('feedback overlay');
+    let overlay = await followProgress(tile, firstOverlay);
   if (!overlay) {
     return FEEDBACK_LOST;
   }
@@ -65,7 +67,8 @@ export async function waitActionFeedback(
       if (confirm === undefined || candidates.length > 1) {
         return 'Could not identify the confirm button';
       }
-      await clickElement(confirm);
+      mark('feedback click confirm');
+    await clickElement(confirm);
       if (!(await waitConfirmationResolved(overlay, PROGRESS_TIMEOUT_MS))) {
         return FEEDBACK_LOST;
       }
@@ -104,6 +107,7 @@ export async function waitActionFeedback(
     }
   }
   if (overlay.classList.contains(C.ActionFeedback.success)) {
+    mark('feedback success');
     await clickElement(overlay);
     return;
   }
