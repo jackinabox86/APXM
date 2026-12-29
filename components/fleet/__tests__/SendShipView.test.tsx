@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { SendShipView, usageChipLabels, stlConsumptionPct, fuelChipSpecs } from '../SendShipView';
 import { useShipsStore, useSitesStore } from '../../../stores/entities';
-import { createTestShip, createTestSite, createAddress } from '../../../__tests__/fixtures/factories';
+import { createTestShip, createTestSite, createAddress, createStationAddress } from '../../../__tests__/fixtures/factories';
 import { extractPlanetNaturalId } from '../../../lib/address';
 import { openSendSession, type SfcSnapshot } from '../../../lib/act/sfc-driver';
 
@@ -180,6 +180,88 @@ describe('SendShipView', () => {
     });
     expect(closeSpy).toHaveBeenCalled();
     root = createRoot(container);
+  });
+});
+
+describe('exchange shortcuts', () => {
+  const setDestination = vi.fn(async (_dest: unknown) => ({ ok: true }));
+
+  beforeEach(() => {
+    commitSpy.mockClear();
+    setDestination.mockClear();
+    vi.mocked(openSendSession).mockClear();
+    vi.mocked(openSendSession).mockImplementation(
+      async () =>
+        ({
+          ok: true,
+          session: {
+            setDestination,
+            readSnapshot: () => snapshot,
+            commitStart: () => commitSpy(),
+            close: closeSpy,
+          },
+        }) as unknown as Awaited<ReturnType<typeof openSendSession>>
+    );
+  });
+
+  const shortcut = (code: string) =>
+    Array.from(container.querySelectorAll('button')).find((b) => b.textContent === code)!;
+  const tap = (code: string) => act(async () => shortcut(code).click());
+
+  it('leads with ANT, BEN, MOR, HRT, in the list and in review', async () => {
+    const firstFour = () =>
+      Array.from(container.querySelectorAll('button')).slice(0, 4).map((b) => b.textContent);
+    await render();
+    expect(firstFour()).toEqual(['ANT', 'BEN', 'MOR', 'HRT']);
+    await pickFirstDestination();
+    expect(container.innerHTML).toContain('1 day 2h');
+    expect(firstFour()).toEqual(['ANT', 'BEN', 'MOR', 'HRT']);
+  });
+
+  it('picks the exchange without starting the flight', async () => {
+    await render();
+    await tap('MOR');
+    expect(setDestination).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'Moria Station (Moria)', naturalId: 'MOR' })
+    );
+    expect(container.innerHTML).toContain('1 day 2h');
+    expect(shortcut('MOR').getAttribute('aria-pressed')).toBe('true');
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('changes the destination during review on a fresh form', async () => {
+    await render();
+    await tap('ANT');
+    await tap('ANT'); // already selected: nothing to do
+    expect(openSendSession).toHaveBeenCalledTimes(1);
+    await tap('HRT');
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(openSendSession).mock.invocationCallOrder[1]
+    );
+    expect(setDestination).toHaveBeenLastCalledWith(expect.objectContaining({ naturalId: 'HRT' }));
+    expect(container.innerHTML).toContain('Hortus Station (Hortus)');
+    expect(commitSpy).not.toHaveBeenCalled();
+  });
+
+  it('leaves nothing to send when a change of destination fails', async () => {
+    await render();
+    await tap('ANT');
+    setDestination.mockResolvedValueOnce({ ok: false, error: 'not found' } as { ok: boolean });
+    await tap('HRT');
+    expect(closeSpy).toHaveBeenCalledTimes(2);
+    expect(container.innerHTML).toContain('not found');
+    expect(container.innerHTML).not.toMatch(/send ship/i);
+  });
+
+  it('disables the exchange the ship is docked at', async () => {
+    useShipsStore.getState().setAll([
+      createTestShip({ id: 'ship-1', address: createStationAddress('BEN') }),
+    ]);
+    await render();
+    expect(['ANT', 'BEN', 'MOR', 'HRT'].map((c) => shortcut(c).disabled)).toEqual([
+      false, true, false, false,
+    ]);
   });
 });
 

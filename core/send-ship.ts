@@ -29,6 +29,11 @@ export const CX_STATIONS: SendDestination[] = [
   { label: 'Moria Station (Moria)', query: 'Moria Station', kind: 'station', naturalId: 'MOR' },
 ];
 
+/** Exchanges with a one-tap shortcut above the destination list, in display order. */
+export const CX_SHORTCUTS: SendDestination[] = ['ANT', 'BEN', 'MOR', 'HRT'].map(
+  (naturalId) => CX_STATIONS.find((s) => s.naturalId === naturalId)!
+);
+
 function planetLine(
   address: PrunApi.Address | null | undefined
 ): { naturalId: string; name: string } | undefined {

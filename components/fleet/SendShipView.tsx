@@ -5,7 +5,7 @@ import {
   type SendSession,
   type SfcSnapshot,
 } from '../../lib/act/sfc-driver';
-import type { SendDestination } from '../../core/send-ship';
+import { CX_SHORTCUTS, type SendDestination } from '../../core/send-ship';
 import { arrivalClock, parseApexDuration } from '../../lib/fleet-utils';
 import { useOwnDestinations } from './useOwnDestinations';
 
@@ -197,6 +197,15 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
     setError(null);
     setDestination(dest);
     setPhase('opening');
+    // A shortcut tapped during review: start over on a fresh form, so a failed
+    // change can never leave the previous route armed under the new label.
+    if (sessionRef.current) {
+      const previous = sessionRef.current;
+      sessionRef.current = null;
+      setSnapshot(null);
+      await previous.close();
+      if (!mountedRef.current) return;
+    }
     const opened = await openSendSession(registration, shipId);
     // Closed mid-open: the unmount cleanup saw no session, so close it here.
     if (opened.ok && !mountedRef.current) {
@@ -262,12 +271,40 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
     setPhase('sent');
   };
 
+  // Exchange shortcuts, at the top of every phase that can still change the
+  // destination. They only pick it; SEND stays the user's own tap.
+  const exchangeShortcuts = (
+    <div className="grid grid-cols-4 gap-1">
+      {CX_SHORTCUTS.map((d) => {
+        // The destination list leaves out the station the ship is docked at.
+        const reachable = destinations.some((x) => x.naturalId === d.naturalId);
+        const selected = phase !== 'pick' && destination?.naturalId === d.naturalId;
+        return (
+          <button
+            key={d.naturalId}
+            type="button"
+            aria-label={d.label}
+            aria-pressed={selected}
+            className={`${selected ? chipActive : chip} ${reachable ? '' : 'opacity-30'}`}
+            disabled={!reachable || busy || phase === 'opening' || phase === 'sending'}
+            onClick={() => {
+              if (!selected) void pickDestination(d);
+            }}
+          >
+            {d.naturalId}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   // The list is spent the moment a destination is tapped — swap it for a
   // dedicated progress state instead of appending a status the user would
   // have to scroll a long list to see.
   if (phase === 'opening') {
     return (
       <div className="space-y-3">
+        {exchangeShortcuts}
         <p className="text-sm text-apxm-text truncate">
           → <span className="font-mono">{destination?.label}</span>
         </p>
@@ -279,6 +316,7 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
   if (phase === 'pick') {
     return (
       <div className="space-y-2">
+        {exchangeShortcuts}
         <p className="text-[10px] uppercase tracking-wide text-apxm-text/55">Destination</p>
         {/* Errors sit above the list — a failed pick lands the user back here
             with the reason in view, not below the fold. */}
@@ -341,6 +379,7 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
 
   return (
     <div className="space-y-3">
+      {exchangeShortcuts}
       <p className="text-sm text-apxm-text truncate">
         → <span className="font-mono">{destination?.label}</span>
       </p>
