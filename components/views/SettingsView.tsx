@@ -19,6 +19,7 @@ import { useRefreshState } from '../../stores/refreshState';
 import { useGameState } from '../../stores/gameState';
 import { useSitesStore } from '../../stores/entities';
 import { StatusPanelsSetting } from './StatusPanelsSetting';
+import { SfcShortcutsSetting } from './SfcShortcutsSetting';
 import {
   scanBufferCards,
   deleteBufferCards,
@@ -466,6 +467,7 @@ export function SettingsView() {
   return (
     <div className="space-y-4">
       <StatusPanelsSetting />
+      <SfcShortcutsSetting />
 
       {/* Burn Thresholds Section */}
       <Panel title="Burn Thresholds">

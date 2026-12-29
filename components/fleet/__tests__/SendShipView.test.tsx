@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { SendShipView, usageChipLabels, stlConsumptionPct, fuelChipSpecs } from '../SendShipView';
 import { useShipsStore, useSitesStore } from '../../../stores/entities';
 import { createTestShip, createTestSite, createAddress, createStationAddress } from '../../../__tests__/fixtures/factories';
+import { DEFAULT_SFC_SHORTCUTS, useSettingsStore } from '../../../stores/settings';
 import { extractPlanetNaturalId } from '../../../lib/address';
 import { openSendSession, type SfcSnapshot } from '../../../lib/act/sfc-driver';
 
@@ -187,6 +188,7 @@ describe('exchange shortcuts', () => {
   const setDestination = vi.fn(async (_dest: unknown) => ({ ok: true }));
 
   beforeEach(() => {
+    useSettingsStore.setState({ sfcShortcuts: DEFAULT_SFC_SHORTCUTS });
     commitSpy.mockClear();
     setDestination.mockClear();
     vi.mocked(openSendSession).mockClear();
@@ -252,6 +254,23 @@ describe('exchange shortcuts', () => {
     expect(closeSpy).toHaveBeenCalledTimes(2);
     expect(container.innerHTML).toContain('not found');
     expect(container.innerHTML).not.toMatch(/send ship/i);
+  });
+
+  it('shows the shortcuts from Settings, leaving out blank ones', async () => {
+    useSettingsStore.setState({
+      sfcShortcuts: [
+        { label: 'home', destination: 'Montem' },
+        { label: '', destination: '' },
+        { label: '', destination: 'ot-580B' },
+      ],
+    });
+    await render();
+    const labels = Array.from(container.querySelectorAll('button[aria-pressed]'));
+    expect(labels.map((b) => b.textContent)).toEqual(['HOME', 'OT-580B']);
+    await tap('OT-580B');
+    expect(setDestination).toHaveBeenCalledWith(
+      expect.objectContaining({ query: 'OT-580b', naturalId: 'OT-580b' })
+    );
   });
 
   it('disables the exchange the ship is docked at', async () => {

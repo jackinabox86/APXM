@@ -41,6 +41,21 @@ export const STATUS_PANEL_IDS: StatusPanelId[] = [
   'inventories',
 ];
 
+/** A destination button at the top of Flight Control. Both fields are as typed. */
+export interface SfcShortcut {
+  /** Button text; blank shows the destination. */
+  label: string;
+  /** Station id (ANT), or planet id or name. Blank shows no button. */
+  destination: string;
+}
+
+export const MAX_SFC_SHORTCUTS = 4;
+
+export const DEFAULT_SFC_SHORTCUTS: SfcShortcut[] = ['ANT', 'BEN', 'MOR', 'HRT'].map((id) => ({
+  label: id,
+  destination: id,
+}));
+
 interface SettingsState {
   burnThresholds: BurnThresholds;
   repairThresholds: RepairThresholds;
@@ -75,6 +90,8 @@ interface SettingsState {
   /** Site ids whose burn ignores cargo on inbound ships — for a chartered or
    *  diverted ship whose cargo the base will not actually receive. */
   excludeInboundSiteIds: string[];
+  /** Flight Control's shortcut buttons, in display order. */
+  sfcShortcuts: SfcShortcut[];
 }
 
 interface SettingsActions {
@@ -93,6 +110,7 @@ interface SettingsActions {
   setAutoConfirm: (enabled: boolean) => void;
   setPreferredCurrency: (currency: string | null) => void;
   toggleExcludeInbound: (siteId: string) => void;
+  setSfcShortcuts: (shortcuts: SfcShortcut[]) => void;
   reset: () => void;
 }
 
@@ -126,6 +144,7 @@ const initialState: SettingsState = {
   autoConfirm: false,
   preferredCurrency: null,
   excludeInboundSiteIds: [],
+  sfcShortcuts: DEFAULT_SFC_SHORTCUTS,
 };
 
 // Check if browser storage API is available
@@ -244,6 +263,8 @@ export const useSettingsStore = create<SettingsStore>()(
             ? state.excludeInboundSiteIds.filter((id) => id !== siteId)
             : [...state.excludeInboundSiteIds, siteId],
         })),
+
+      setSfcShortcuts: (shortcuts) => set({ sfcShortcuts: shortcuts }),
 
       reset: () => set(initialState),
     }),

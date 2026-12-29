@@ -5,9 +5,10 @@ import {
   type SendSession,
   type SfcSnapshot,
 } from '../../lib/act/sfc-driver';
-import { CX_SHORTCUTS, type SendDestination } from '../../core/send-ship';
+import type { SendDestination } from '../../core/send-ship';
 import { arrivalClock, parseApexDuration } from '../../lib/fleet-utils';
 import { useOwnDestinations } from './useOwnDestinations';
+import { useSfcShortcuts } from './useSfcShortcuts';
 
 /** Appends the local arrival time to APEX's duration text, matching the
  *  fleet list's "2h 54m (17:38)" convention — no mental clock math. */
@@ -170,6 +171,7 @@ function usageChips(
  */
 export function SendShipView({ shipId, registration, sendTo, onClose }: SendShipViewProps) {
   const destinations = useOwnDestinations(shipId);
+  const shortcuts = useSfcShortcuts(shipId);
   const sessionRef = useRef<SendSession | null>(null);
   const mountedRef = useRef(true);
   const [phase, setPhase] = useState<'pick' | 'opening' | 'review' | 'sending' | 'sent'>('pick');
@@ -271,27 +273,28 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
     setPhase('sent');
   };
 
-  // Exchange shortcuts, at the top of every phase that can still change the
+  // Shortcuts (Settings), at the top of every phase that can still change the
   // destination. They only pick it; SEND stays the user's own tap.
-  const exchangeShortcuts = (
-    <div className="grid grid-cols-4 gap-1">
-      {CX_SHORTCUTS.map((d) => {
-        // The destination list leaves out the station the ship is docked at.
-        const reachable = destinations.some((x) => x.naturalId === d.naturalId);
-        const selected = phase !== 'pick' && destination?.naturalId === d.naturalId;
+  const shortcutRow = shortcuts.length > 0 && (
+    <div
+      className="grid gap-1"
+      style={{ gridTemplateColumns: `repeat(${shortcuts.length}, minmax(0, 1fr))` }}
+    >
+      {shortcuts.map(({ label, dest, here }, i) => {
+        const selected = phase !== 'pick' && destination?.label === dest.label;
         return (
           <button
-            key={d.naturalId}
+            key={i}
             type="button"
-            aria-label={d.label}
+            aria-label={dest.label}
             aria-pressed={selected}
-            className={`${selected ? chipActive : chip} ${reachable ? '' : 'opacity-30'}`}
-            disabled={!reachable || busy || phase === 'opening' || phase === 'sending'}
+            className={`${selected ? chipActive : chip} truncate ${here ? 'opacity-30' : ''}`}
+            disabled={here || busy || phase === 'opening' || phase === 'sending'}
             onClick={() => {
-              if (!selected) void pickDestination(d);
+              if (!selected) void pickDestination(dest);
             }}
           >
-            {d.naturalId}
+            {label}
           </button>
         );
       })}
@@ -304,7 +307,7 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
   if (phase === 'opening') {
     return (
       <div className="space-y-3">
-        {exchangeShortcuts}
+        {shortcutRow}
         <p className="text-sm text-apxm-text truncate">
           → <span className="font-mono">{destination?.label}</span>
         </p>
@@ -316,7 +319,7 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
   if (phase === 'pick') {
     return (
       <div className="space-y-2">
-        {exchangeShortcuts}
+        {shortcutRow}
         <p className="text-[10px] uppercase tracking-wide text-apxm-text/55">Destination</p>
         {/* Errors sit above the list — a failed pick lands the user back here
             with the reason in view, not below the fold. */}
@@ -379,7 +382,7 @@ export function SendShipView({ shipId, registration, sendTo, onClose }: SendShip
 
   return (
     <div className="space-y-3">
-      {exchangeShortcuts}
+      {shortcutRow}
       <p className="text-sm text-apxm-text truncate">
         → <span className="font-mono">{destination?.label}</span>
       </p>
