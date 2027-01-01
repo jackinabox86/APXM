@@ -224,10 +224,17 @@ export class SendSession {
     // WS planet names ("Bober") don't always match APEX's rendered labels
     // ("Antares I - Bober (ZV-307b)"), but the naturalId suffix is exact.
     const suffix = dest.naturalId ? `(${dest.naturalId})` : null;
+    // A planet known only by name ("Montem") matches the whole name part of
+    // "<system> - Montem (OT-580b)", never a fragment of another name.
+    const name = dest.naturalId ? null : dest.query.toLowerCase();
+    const isNamed = (text: string) => {
+      const namePart = text.replace(/\s*\([^)]*\)$/, '').toLowerCase();
+      return namePart === name || namePart.endsWith(` - ${name}`);
+    };
     const findSuggestion = () =>
       Array.from(document.querySelectorAll<HTMLElement>('li[role="option"]')).find((li) => {
         const text = li.textContent?.trim() ?? '';
-        return text === dest.label || (suffix !== null && text.endsWith(suffix));
+        return text === dest.label || (suffix !== null ? text.endsWith(suffix) : isNamed(text));
       }) ?? null;
     let suggestion = findSuggestion();
     for (let attempt = 0; !suggestion && attempt < 3; attempt++) {

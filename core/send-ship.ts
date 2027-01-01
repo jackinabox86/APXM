@@ -13,8 +13,9 @@ export interface SendDestination {
   /** What gets typed into the selector (the name part — typing the
    *  parenthesised suffix can defeat the search). */
   query: string;
-  kind: 'base' | 'station';
-  /** Planet/station naturalId, used to exclude the ship's current location. */
+  kind: 'base' | 'station' | 'planet';
+  /** Planet/station naturalId, used to exclude the ship's current location.
+   *  Empty for a planet known only by name (a shortcut entered as "Montem"). */
   naturalId: string;
 }
 
@@ -38,11 +39,54 @@ function planetLine(
   return line?.entity;
 }
 
-function stationLine(address: PrunApi.Address | null | undefined): { naturalId: string } | undefined {
+function stationLine(
+  address: PrunApi.Address | null | undefined
+): { naturalId: string; name: string } | undefined {
   const line = address?.lines.find((l) => l.type === 'STATION') as
-    | { entity?: { naturalId: string } }
+    | { entity?: { naturalId: string; name: string } }
     | undefined;
   return line?.entity;
+}
+
+const same = (a: string, b: string) => a.toUpperCase() === b.toUpperCase();
+
+/**
+ * The destination a user-entered shortcut means: an exchange station (ANT), or
+ * a planet by natural id (OT-580b) or name (Montem). Undefined when blank.
+ */
+export function resolveShortcut(
+  text: string,
+  sites: PrunApi.Site[]
+): SendDestination | undefined {
+  const wanted = text.trim();
+  if (!wanted) return undefined;
+  const station = CX_STATIONS.find((s) => same(s.naturalId, wanted) || same(s.query, wanted));
+  if (station) return station;
+  const base = sites
+    .map((site) => planetLine(site.address))
+    .find((p) => p && (same(p.naturalId, wanted) || same(p.name, wanted)));
+  if (base) return planetDestination(base);
+  // APEX writes planet ids as OT-580b, and matching against them is exact.
+  const id = wanted.match(/^([a-z]+-\d+)([a-z])$/i);
+  const naturalId = id ? id[1].toUpperCase() + id[2].toLowerCase() : '';
+  return { label: naturalId || wanted, query: naturalId || wanted, kind: 'planet', naturalId };
+}
+
+/** Whether the ship is docked at (or landed on) the destination. */
+export function isShipAt(ship: PrunApi.Ship, dest: SendDestination): boolean {
+  const here = [stationLine(ship.address), planetLine(ship.address)];
+  return here.some(
+    (p) => p && (dest.naturalId ? p.naturalId === dest.naturalId : same(p.name, dest.query))
+  );
+}
+
+function planetDestination(planet: { naturalId: string; name: string }): SendDestination {
+  return {
+    label: `${planet.name} (${planet.naturalId})`,
+    query: planet.name,
+    kind: 'base',
+    naturalId: planet.naturalId,
+  };
 }
 
 /**
@@ -60,12 +104,7 @@ export function listOwnDestinations(
   for (const site of sites) {
     const planet = planetLine(site.address);
     if (!planet || planet.naturalId === herePlanet) continue;
-    bases.push({
-      label: `${planet.name} (${planet.naturalId})`,
-      query: planet.name,
-      kind: 'base',
-      naturalId: planet.naturalId,
-    });
+    bases.push(planetDestination(planet));
   }
   bases.sort((a, b) => a.label.localeCompare(b.label));
 

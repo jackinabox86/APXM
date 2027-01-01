@@ -233,6 +233,27 @@ describe('SendSession', () => {
     await opened.session.close();
   }, 15000);
 
+  it('matches a planet given by name only on its whole name', async () => {
+    const fx = buildSfcFixture();
+    let picked = '';
+    fx.input.addEventListener('input', () => {
+      if (fx.input.value === 'montem') {
+        fx.setSuggestions(['Moria - Montem Minor (OT-580c)', 'Moria - Montem (OT-580b)']);
+      }
+    });
+    fx.container.querySelector('ul')!.addEventListener('click', (e) => {
+      picked = (e.target as HTMLElement).textContent ?? '';
+      fx.status.textContent = 'valid';
+      fx.setRoute('4h');
+    });
+    const opened = await openSendSession('AVI-063I6', 'ship-1');
+    if (!opened.ok) throw new Error('open failed');
+    const result = await opened.session.setDestination({ query: 'montem', label: 'montem', naturalId: '' });
+    expect(result.ok).toBe(true);
+    expect(picked).toBe('Moria - Montem (OT-580b)');
+    await opened.session.close();
+  }, 15000);
+
   it('refuses the destination when the suggestion never appears (no guessing)', async () => {
     buildSfcFixture(); // suggestions never populate
     const opened = await openSendSession('AVI-063I6', 'ship-1');

@@ -16,6 +16,7 @@
 - `views/FleetView.tsx` — Ship list, cargo/fuel bars, ETA countdowns
 - `views/ContractsView.tsx` — Contract tracking
 - `views/SettingsView.tsx` — User preferences (thresholds, FIO creds, theme)
+- `views/SfcShortcutsSetting.tsx` — Editor for the Flight Control shortcut buttons (`sfcShortcuts` in `stores/settings.ts`)
 
 ## Burn Status
 
