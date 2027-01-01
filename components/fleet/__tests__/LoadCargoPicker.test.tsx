@@ -3,6 +3,17 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { LoadCargoPicker } from '../LoadCargoPicker';
 import { useMaterialsStore } from '../../../stores/reference';
+import { useProductionLoadedStore, useShipsStore, useSitesStore } from '../../../stores/entities';
+import { useProductionStore } from '../../../stores/entities/production';
+import {
+  createAddress,
+  createMaterial,
+  createMaterialAmountValue,
+  createProductionOrder,
+  createTestProductionLine,
+  createTestShip,
+  createTestSite,
+} from '../../../__tests__/fixtures/factories';
 import type { CargoSource, LoadableMaterial } from '../../../core/load-cargo';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -121,5 +132,125 @@ describe('LoadCargoPicker filters', () => {
     expect(inputs().map((i) => i.value)).toEqual(['', '']);
     tap('ALL');
     expect(inputs().map((i) => i.value)).toEqual(['', '10', '', '', '']);
+  });
+});
+
+describe('LoadCargoPicker at a base', () => {
+  const amounts = (...tickers: string[]) =>
+    tickers.map((ticker) => createMaterialAmountValue({ material: createMaterial({ ticker }) }));
+  const headings = () =>
+    [...host.querySelectorAll('p')]
+      .map((p) => p.textContent)
+      .filter((t) => ['Outputs', 'Other', 'Inputs', 'Consumables'].includes(t!));
+  const warning = () => host.querySelector('[role="alert"]')?.textContent ?? null;
+  const rowButton = (label: string, text: string) =>
+    [...host.querySelector(`[aria-label="${label}"]`)!.parentElement!.querySelectorAll('button')].find(
+      (b) => b.textContent === text
+    )!;
+  const tapRow = (label: string, text: string) => act(() => rowButton(label, text).click());
+
+  /** The base makes `outputs` in a running order and uses `inputs` in a queued one. */
+  function seedBase(outputs: string[], inputs: string[], shipPlanet = 'Montem') {
+    act(() => {
+      useShipsStore.getState().setAll([
+        createTestShip({ id: 'ship-1', address: createAddress({ planetName: shipPlanet }) }),
+      ]);
+      useSitesStore.getState().setAll([
+        createTestSite({ siteId: 'site-1', address: createAddress({ planetName: 'Montem' }) }),
+      ]);
+      useProductionStore.getState().setAll([
+        createTestProductionLine({
+          siteId: 'site-1',
+          orders: [
+            createProductionOrder({
+              started: { timestamp: 1 },
+              inputs: [],
+              outputs: amounts(...outputs),
+            }),
+            createProductionOrder({ inputs: amounts(...inputs), outputs: [] }),
+          ],
+        }),
+      ]);
+    });
+  }
+
+  afterEach(() => {
+    act(() => {
+      useShipsStore.getState().clear();
+      useSitesStore.getState().clear();
+      useProductionStore.getState().clear();
+      useProductionLoadedStore.getState().clear();
+    });
+  });
+
+  it('lists outputs, then neither, then inputs, then consumables', () => {
+    seedBase(['SF'], ['ADE']);
+    expect(rows()).toEqual([
+      'SF amount from SHIP',
+      'ADE amount from WAR',
+      'FIM amount from INV',
+      'RAT amount from INV',
+      'RAT amount from WAR',
+    ]);
+    expect(headings()).toEqual(['Outputs', 'Inputs', 'Consumables']);
+
+    seedBase(['RAT'], ['SF']);
+    expect(rows()).toEqual([
+      'RAT amount from INV',
+      'RAT amount from WAR',
+      'ADE amount from WAR',
+      'SF amount from SHIP',
+      'FIM amount from INV',
+    ]);
+    expect(headings()).toEqual(['Outputs', 'Other', 'Inputs', 'Consumables']);
+  });
+
+  it('keeps the chosen sort within each group', () => {
+    seedBase([], ['ADE']);
+    tap('CAT');
+    expect(rows()).toEqual([
+      'SF amount from SHIP',
+      'ADE amount from WAR',
+      'RAT amount from INV',
+      'RAT amount from WAR',
+      'FIM amount from INV',
+    ]);
+  });
+
+  it('warns on MAX for an output that is also an input, until the amount changes', () => {
+    seedBase(['SF', 'RAT'], ['RAT', 'ADE']);
+    tapRow('SF amount from SHIP', 'MAX');
+    tapRow('ADE amount from WAR', 'MAX');
+    tapRow('RAT amount from INV', '+10');
+    expect(warning()).toBeNull();
+
+    tapRow('RAT amount from WAR', 'MAX');
+    expect(warning()).toContain('also uses RAT as an input');
+    tap('INV');
+    expect(warning()).toContain('RAT');
+    tap('ALL');
+    const input = host.querySelector<HTMLInputElement>('[aria-label="RAT amount from WAR"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '5');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(warning()).toBeNull();
+  });
+
+  it('does not group or warn for a base on another planet', () => {
+    seedBase(['SF', 'RAT'], ['RAT'], 'Promitor');
+    expect(headings()).toEqual([]);
+    expect(rows()[0]).toBe('ADE amount from WAR');
+    tapRow('RAT amount from WAR', 'MAX');
+    expect(warning()).toBeNull();
+  });
+
+  it('says so when the base\'s production has not arrived', () => {
+    seedBase([], []);
+    act(() => useProductionStore.getState().clear());
+    expect(host.textContent).toContain('Base production not loaded');
+    expect(headings()).toEqual([]);
+    act(() => useProductionLoadedStore.getState().markSitesLoaded(['site-1']));
+    expect(host.textContent).not.toContain('Base production not loaded');
   });
 });

@@ -1,5 +1,6 @@
 import { runShipLoadCargo } from '../../lib/ship-actions';
 import { TransferPicker, type CargoFilter } from '../shared/TransferPicker';
+import { useBaseRoles } from './useBaseRoles';
 import { useLoadableMaterials, LOADABLE_REASON_TEXT } from './useLoadableMaterials';
 
 interface LoadCargoPickerProps {
@@ -15,9 +16,11 @@ interface LoadCargoPickerProps {
 /** Picks from every store at the ship's location to load its hold. */
 export function LoadCargoPicker({ shipId, initialFilter, heading, onClose }: LoadCargoPickerProps) {
   const list = useLoadableMaterials(shipId);
+  const baseRoles = useBaseRoles(shipId);
   return (
     <TransferPicker
       list={list}
+      baseRoles={baseRoles}
       unavailableText={list.available ? '' : LOADABLE_REASON_TEXT[list.reason]}
       filters={['all', 'inv', 'war', 'consumables']}
       initialFilter={initialFilter}
