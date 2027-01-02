@@ -1,13 +1,20 @@
 import { Fragment, useMemo, useState } from 'react';
 import { FilterBar } from './FilterBar';
 import { MaterialTile } from './MaterialTile';
+import { MaxNoticeDialog } from './MaxNoticeDialog';
 import { ProgressBar } from './ProgressBar';
 import { btnPrimary, btnSecondary } from './button';
 import { useMaterialsStore } from '../../stores/reference';
 import { isConsumable } from '../../lib/material-lookup';
 import { compareByCategory } from '../../lib/material-sort';
 import type { TransferBatchResult } from '../../lib/ship-actions';
-import { CARGO_GROUPS, getCargoGroup, isOutputAndInput, type BaseRoles } from '../../core/cargo-roles';
+import {
+  CARGO_GROUPS,
+  getCargoGroup,
+  planMax,
+  type BaseRoles,
+  type MaxNotice,
+} from '../../core/cargo-roles';
 import type { LoadableList, LoadableMaterial, LoadPick } from '../../core/load-cargo';
 
 export type CargoFilter = 'all' | 'inv' | 'war' | 'consumables';
@@ -40,9 +47,11 @@ const rowKey = (row: { ticker: string; sourceStoreId: string }) =>
 
 interface TransferPickerProps {
   list: LoadableList;
-  /** Groups the list by what each material is to the base here, and warns on
-   *  MAX for an output the base also uses. 'unknown': its production is not in. */
-  baseRoles?: BaseRoles | 'unknown' | null;
+  /** Groups the list by what each material is to the base here, and has MAX keep
+   *  some back of an output the base also uses. */
+  baseRoles?: BaseRoles | null;
+  /** Base data the grouping or MAX is missing. */
+  baseNote?: string;
   /** Shown instead of the list when nothing can be transferred. */
   unavailableText: string;
   filters: CargoFilter[];
@@ -65,6 +74,7 @@ interface TransferPickerProps {
 export function TransferPicker({
   list,
   baseRoles = null,
+  baseNote,
   unavailableText,
   filters,
   initialFilter = 'all',
@@ -76,8 +86,7 @@ export function TransferPicker({
   const [filter, setFilter] = useState<CargoFilter>(initialFilter);
   const [sort, setSort] = useState<'name' | 'category'>('name');
   const [picks, setPicks] = useState<Record<string, LoadPick>>({});
-  /** Rows whose amount was last set by MAX. */
-  const [maxed, setMaxed] = useState<ReadonlySet<string>>(new Set());
+  const [maxNotice, setMaxNotice] = useState<(MaxNotice & { key: string }) | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
@@ -127,17 +136,16 @@ export function TransferPicker({
 
   const overCapacity = totals.weight > list.freeWeight || totals.volume > list.freeVolume;
 
-  const setPick = (row: LoadableMaterial, amount: number, isMax = false) => {
+  const setPick = (row: LoadableMaterial, amount: number) =>
     setPicks((prev) => ({
       ...prev,
       [rowKey(row)]: { ticker: row.ticker, sourceStoreId: row.sourceStoreId, amount },
     }));
-    setMaxed((prev) => {
-      const next = new Set(prev);
-      if (isMax) next.add(rowKey(row));
-      else next.delete(rowKey(row));
-      return next;
-    });
+
+  const handleMax = (row: LoadableMaterial, cap: number) => {
+    const { amount, notice } = planMax(row, cap, baseRoles);
+    setPick(row, amount);
+    setMaxNotice(notice ? { ...notice, key: rowKey(row) } : null);
   };
 
   const setAmount = (row: LoadableMaterial, raw: string, maxUnits: number) => {
@@ -156,7 +164,6 @@ export function TransferPicker({
     setRunning(false);
     if (result.ok) {
       setPicks({});
-      setMaxed(new Set());
       setReport(`${verb.past} ${result.transferred.join(', ')}`);
       return;
     }
@@ -189,22 +196,15 @@ export function TransferPicker({
   // Already listed A–Z.
   const visible = list.materials.filter(FILTER_MATCHES[filter]);
   if (sort === 'category') visible.sort((a, b) => compareByCategory(a.ticker, b.ticker));
-  const roles = baseRoles === 'unknown' ? null : baseRoles;
-  const groupOf = (row: LoadableMaterial) => roles && getCargoGroup(row.ticker, roles);
-  if (roles) {
+  const groupOf = (row: LoadableMaterial) =>
+    baseRoles && getCargoGroup(row.ticker, baseRoles);
+  if (baseRoles) {
     // Stable, so the chosen sort holds within each group.
     const position = (row: LoadableMaterial) =>
-      CARGO_GROUPS.indexOf(getCargoGroup(row.ticker, roles));
+      CARGO_GROUPS.indexOf(getCargoGroup(row.ticker, baseRoles));
     visible.sort((a, b) => position(a) - position(b));
   }
-  // Includes rows the filter hides, as the commit does.
-  const maxedInputs = [
-    ...new Set(
-      list.materials
-        .filter((m) => roles && maxed.has(rowKey(m)) && isOutputAndInput(m.ticker, roles))
-        .map((m) => m.ticker)
-    ),
-  ];
+  const noticeRow = maxNotice && list.materials.find((m) => rowKey(m) === maxNotice.key);
   // Rows for one material look the same, so say where each is from. Another
   // ship's stock has no filter of its own, so it always says so.
   const needsSourceTag = (row: LoadableMaterial) =>
@@ -240,11 +240,7 @@ export function TransferPicker({
             onChange={setSort}
           />
         </div>
-        {baseRoles === 'unknown' && (
-          <p className="text-xs text-apxm-muted">
-            Base production not loaded, so outputs and inputs are not marked
-          </p>
-        )}
+        {baseNote && <p className="text-xs text-apxm-muted">{baseNote}</p>}
         {visible.length === 0 && (
           <p className="py-4 text-center text-sm text-apxm-muted">
             Nothing to {verb.present.toLowerCase()} under this filter
@@ -292,7 +288,7 @@ export function TransferPicker({
                       type="button"
                       className={`${btnSecondary} min-h-touch px-1 text-xs disabled:opacity-30 disabled:shadow-none`}
                       disabled={atCap}
-                      onClick={() => setPick(m, cap, true)}
+                      onClick={() => handleMax(m, cap)}
                     >
                       MAX
                     </button>
@@ -318,12 +314,6 @@ export function TransferPicker({
       {/* Action footer, pinned opposite the capacity header so the commit is
           always in view while amounts are being set. */}
       <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 mt-3 space-y-2 border-t border-apxm-surface bg-apxm-bg px-4 py-3">
-        {maxedInputs.length > 0 && (
-          <p role="alert" className="text-xs text-status-warning">
-            This base also uses {maxedInputs.join(', ')} as an input. MAX may leave too little for
-            production.
-          </p>
-        )}
         <div className="flex gap-2">
           <button type="button" className={`${btnSecondary} min-h-touch px-4 py-2`} onClick={onClose} disabled={running}>
             Back
@@ -340,6 +330,18 @@ export function TransferPicker({
         </div>
         {status}
       </div>
+
+      {maxNotice && noticeRow && (
+        <MaxNoticeDialog
+          ticker={noticeRow.ticker}
+          notice={maxNotice}
+          stock={noticeRow.stock}
+          value={amountOf(noticeRow)}
+          cap={effectiveCap(noticeRow)}
+          onChange={(raw) => setAmount(noticeRow, raw, effectiveCap(noticeRow))}
+          onClose={() => setMaxNotice(null)}
+        />
+      )}
     </div>
   );
 }

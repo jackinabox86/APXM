@@ -6,7 +6,12 @@
 import type { PrunApi } from '../types/prun-api';
 import { calculatePlanetBurn } from '../lib/act/_compat';
 
-const DAYS_KEPT = 2;
+export const DAYS_KEPT = 2;
+
+/** How much of a base's stock can go, leaving DAYS_KEPT of what it uses a day. */
+export function amountToSpare(stock: number, usedPerDay: number): number {
+  return Math.max(0, Math.floor(stock - DAYS_KEPT * usedPerDay));
+}
 
 export interface LoadOffer {
   ticker: string;
@@ -28,7 +33,7 @@ export function planOutputLoad(
     const made = burn[ticker]?.output ?? 0;
     const used = (burn[ticker]?.input ?? 0) + (burn[ticker]?.workforce ?? 0);
     if (used > 0 && made <= used) return [];
-    const suggested = made === 0 ? 0 : Math.max(0, Math.floor(stock - DAYS_KEPT * used));
+    const suggested = made === 0 ? 0 : amountToSpare(stock, used);
     return [{ ticker, stock, suggested }];
   });
   // Suggested loads first, then alphabetical.
