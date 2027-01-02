@@ -1,12 +1,20 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import { FilterBar } from './FilterBar';
 import { MaterialTile } from './MaterialTile';
+import { MaxNoticeDialog } from './MaxNoticeDialog';
 import { ProgressBar } from './ProgressBar';
 import { btnPrimary, btnSecondary } from './button';
 import { useMaterialsStore } from '../../stores/reference';
 import { isConsumable } from '../../lib/material-lookup';
 import { compareByCategory } from '../../lib/material-sort';
 import type { TransferBatchResult } from '../../lib/ship-actions';
+import {
+  CARGO_GROUPS,
+  getCargoGroup,
+  planMax,
+  type BaseRoles,
+  type MaxNotice,
+} from '../../core/cargo-roles';
 import type { LoadableList, LoadableMaterial, LoadPick } from '../../core/load-cargo';
 
 export type CargoFilter = 'all' | 'inv' | 'war' | 'consumables';
@@ -39,6 +47,11 @@ const rowKey = (row: { ticker: string; sourceStoreId: string }) =>
 
 interface TransferPickerProps {
   list: LoadableList;
+  /** Groups the list by what each material is to the base here, and has MAX keep
+   *  some back of an output the base also uses. */
+  baseRoles?: BaseRoles | null;
+  /** Base data the grouping or MAX is missing. */
+  baseNote?: string;
   /** Shown instead of the list when nothing can be transferred. */
   unavailableText: string;
   filters: CargoFilter[];
@@ -60,6 +73,8 @@ interface TransferPickerProps {
  */
 export function TransferPicker({
   list,
+  baseRoles = null,
+  baseNote,
   unavailableText,
   filters,
   initialFilter = 'all',
@@ -71,6 +86,7 @@ export function TransferPicker({
   const [filter, setFilter] = useState<CargoFilter>(initialFilter);
   const [sort, setSort] = useState<'name' | 'category'>('name');
   const [picks, setPicks] = useState<Record<string, LoadPick>>({});
+  const [maxNotice, setMaxNotice] = useState<(MaxNotice & { key: string }) | null>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<string | null>(null);
@@ -126,6 +142,12 @@ export function TransferPicker({
       [rowKey(row)]: { ticker: row.ticker, sourceStoreId: row.sourceStoreId, amount },
     }));
 
+  const handleMax = (row: LoadableMaterial, cap: number) => {
+    const { amount, notice } = planMax(row, cap, baseRoles);
+    setPick(row, amount);
+    setMaxNotice(notice ? { ...notice, key: rowKey(row) } : null);
+  };
+
   const setAmount = (row: LoadableMaterial, raw: string, maxUnits: number) => {
     const n = Math.floor(Number(raw));
     // NaN (empty/garbage input) is handled at the boundary: treated as 0.
@@ -174,6 +196,15 @@ export function TransferPicker({
   // Already listed A–Z.
   const visible = list.materials.filter(FILTER_MATCHES[filter]);
   if (sort === 'category') visible.sort((a, b) => compareByCategory(a.ticker, b.ticker));
+  const groupOf = (row: LoadableMaterial) =>
+    baseRoles && getCargoGroup(row.ticker, baseRoles);
+  if (baseRoles) {
+    // Stable, so the chosen sort holds within each group.
+    const position = (row: LoadableMaterial) =>
+      CARGO_GROUPS.indexOf(getCargoGroup(row.ticker, baseRoles));
+    visible.sort((a, b) => position(a) - position(b));
+  }
+  const noticeRow = maxNotice && list.materials.find((m) => rowKey(m) === maxNotice.key);
   // Rows for one material look the same, so say where each is from. Another
   // ship's stock has no filter of its own, so it always says so.
   const needsSourceTag = (row: LoadableMaterial) =>
@@ -209,66 +240,72 @@ export function TransferPicker({
             onChange={setSort}
           />
         </div>
+        {baseNote && <p className="text-xs text-apxm-muted">{baseNote}</p>}
         {visible.length === 0 && (
           <p className="py-4 text-center text-sm text-apxm-muted">
             Nothing to {verb.present.toLowerCase()} under this filter
           </p>
         )}
         <div className="space-y-1">
-          {visible.map((m) => {
+          {visible.map((m, i) => {
             const chips = quickAmounts(m.maxUnits);
             const cap = effectiveCap(m);
             const atCap = amountOf(m) >= cap;
+            const group = groupOf(m);
+            const startsGroup = group && (i === 0 || group !== groupOf(visible[i - 1]));
             return (
-              <div key={rowKey(m)} className="flex items-center gap-1">
-                {/* Tile + stock stacked, same idiom as the hold preview */}
-                <div className="flex w-12 shrink-0 flex-col items-center">
-                  <MaterialTile ticker={m.ticker} size="sm" />
-                  <span className="text-[10px] font-mono text-apxm-text/70 tabular-nums">
-                    {m.stock.toLocaleString()}
+              <Fragment key={rowKey(m)}>
+                {startsGroup && <p className="pt-1 text-xs text-apxm-muted">{group}</p>}
+                <div className="flex items-center gap-1">
+                  {/* Tile + stock stacked, same idiom as the hold preview */}
+                  <div className="flex w-12 shrink-0 flex-col items-center">
+                    <MaterialTile ticker={m.ticker} size="sm" />
+                    <span className="text-[10px] font-mono text-apxm-text/70 tabular-nums">
+                      {m.stock.toLocaleString()}
+                    </span>
+                  </div>
+                  <span className="flex-1 text-center font-mono text-[10px] text-apxm-text/70">
+                    {needsSourceTag(m) && m.source}
                   </span>
-                </div>
-                <span className="flex-1 text-center font-mono text-[10px] text-apxm-text/70">
-                  {needsSourceTag(m) && m.source}
-                </span>
-                {/* Fixed 4-column control grid so every row's buttons align;
-                    rows with fewer chips leave leading cells empty. */}
-                <div className="grid w-52 shrink-0 grid-cols-4 gap-1">
-                  {Array.from({ length: 2 - chips.length }, (_, i) => (
-                    <span key={`pad-${i}`} aria-hidden />
-                  ))}
-                  {chips.map((n) => (
+                  {/* Fixed 4-column control grid so every row's buttons align;
+                      rows with fewer chips leave leading cells empty. */}
+                  <div className="grid w-52 shrink-0 grid-cols-4 gap-1">
+                    {Array.from({ length: 2 - chips.length }, (_, i) => (
+                      <span key={`pad-${i}`} aria-hidden />
+                    ))}
+                    {chips.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`${btnSecondary} min-h-touch px-1 text-xs tabular-nums disabled:opacity-30 disabled:shadow-none`}
+                        disabled={atCap}
+                        onClick={() => setPick(m, Math.min(amountOf(m) + n, cap))}
+                      >
+                        +{n}
+                      </button>
+                    ))}
                     <button
-                      key={n}
                       type="button"
-                      className={`${btnSecondary} min-h-touch px-1 text-xs tabular-nums disabled:opacity-30 disabled:shadow-none`}
+                      className={`${btnSecondary} min-h-touch px-1 text-xs disabled:opacity-30 disabled:shadow-none`}
                       disabled={atCap}
-                      onClick={() => setPick(m, Math.min(amountOf(m) + n, cap))}
+                      onClick={() => handleMax(m, cap)}
                     >
-                      +{n}
+                      MAX
                     </button>
-                  ))}
-                  <button
-                    type="button"
-                    className={`${btnSecondary} min-h-touch px-1 text-xs disabled:opacity-30 disabled:shadow-none`}
-                    disabled={atCap}
-                    onClick={() => setPick(m, cap)}
-                  >
-                    MAX
-                  </button>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
-                    max={cap}
-                    value={amountOf(m) || ''}
-                    placeholder="0"
-                    onChange={(e) => setAmount(m, e.target.value, cap)}
-                    className="min-h-touch w-full bg-transparent border border-apxm-accent px-1 font-mono tabular-nums text-right text-apxm-text"
-                    aria-label={`${m.ticker} amount from ${m.source}`}
-                  />
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={cap}
+                      value={amountOf(m) || ''}
+                      placeholder="0"
+                      onChange={(e) => setAmount(m, e.target.value, cap)}
+                      className="min-h-touch w-full bg-transparent border border-apxm-accent px-1 font-mono tabular-nums text-right text-apxm-text"
+                      aria-label={`${m.ticker} amount from ${m.source}`}
+                    />
+                  </div>
                 </div>
-              </div>
+              </Fragment>
             );
           })}
         </div>
@@ -293,6 +330,18 @@ export function TransferPicker({
         </div>
         {status}
       </div>
+
+      {maxNotice && noticeRow && (
+        <MaxNoticeDialog
+          ticker={noticeRow.ticker}
+          notice={maxNotice}
+          stock={noticeRow.stock}
+          value={amountOf(noticeRow)}
+          cap={effectiveCap(noticeRow)}
+          onChange={(raw) => setAmount(noticeRow, raw, effectiveCap(noticeRow))}
+          onClose={() => setMaxNotice(null)}
+        />
+      )}
     </div>
   );
 }

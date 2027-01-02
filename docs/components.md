@@ -37,6 +37,7 @@
 - `shared/Panel.tsx` — `Card` (bracketed surface) and `Panel` (Card with a title row)
 - `shared/MaterialTile.tsx` — Material display (name, amount, color)
 - `shared/ProgressBar.tsx` — Visual progress indicator
+- `shared/TransferPicker.tsx` — Picks materials and amounts for Load Cargo and the base/warehouse move. Load Cargo at a base groups them by role (`core/cargo-roles.ts`)
 - `shared/ConnectionStatusBadge.tsx` — Connection state and data age
 
 ## Core Logic (`core/`)
